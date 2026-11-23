@@ -216,6 +216,8 @@ A future authorized GitHub Actions publishing workflow can use [GitHub OIDC](htt
 
 ## Rollback and production migration
 
+For permanent staging retirement, use [the manual Console and saved Terraform destroy procedures](huong-dan-deploy-aws.md#17-xóa-toàn-bộ-tài-nguyên-staging), including resources outside Terraform and final cost checks. This is separate from a domain change or rollback and requires operation-specific approval.
+
 For release rollback, identify the previous frontend assets and index version, API and proxy digests, and secret version. Review compatibility with staging data. Obtain operation-specific approvals for restoring frontend objects, changing containers, cache invalidations and any DNS changes. Verify old assets exist before restoring the previous index last. Recheck HTTPS, OAuth, MongoDB and Sheets with staging fixtures.
 
 For Terraform rollback, start from prior reviewed staging code and current state, save and review a new plan and digest, and obtain fresh approval. To retire staging, propose removing only staging DNS and Atlas allowlist entries. Terraform uses safe bucket and registry deletion defaults, so approve cleanup of S3 object versions and delete markers and ECR manifests before deleting their resources. Include the Elastic IP and secret retirement in the teardown proposal. Preserve state backups and recheck cost and credits with authorized reads. ACM and its validation records have their own lifecycle.

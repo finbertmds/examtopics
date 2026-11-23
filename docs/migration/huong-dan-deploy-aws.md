@@ -27,6 +27,7 @@ Terraform hiện cấu hình ECR `IMMUTABLE`, nên lần push latest tiếp theo
 | Chỉ cập nhật source trên staging đang chạy | Nạp lại biến local ở mục 2, kiểm tra mục 3, lấy lại outputs ở mục 5; build/publish mục 7–8; nạp biến EC2 và pull ở mục 9 rồi làm mục 10–13. Không lặp lại bootstrap host/DNS/Atlas |
 | Chỉ đổi cấu hình backend | Nạp đúng target/profiles và outputs như trên, tạo secret version mới; dùng lại image digest của release healthy, dùng khối pull digest trực tiếp ở mục 9, làm mục 10 và thay API theo mục 13. Bỏ build/publish images và frontend |
 | Chỉ đổi Terraform | Plan → review → phê duyệt → apply đúng saved plan; không tự publish app |
+| Xóa toàn bộ staging | Mục 17: chọn Terraform nếu còn state đúng; Console khi tháo dỡ thủ công. Cả hai cần cleanup tài nguyên ngoài Terraform |
 | Chuyển production sang AWS | Đọc mục 15 trước; đây là dự án riêng, chưa có production Terraform root sẵn |
 
 Không paste toàn bộ tài liệu vào terminal. Chạy từng khối, đọc kết quả rồi mới tiếp tục. Các khối tạo/sửa tài nguyên, publish, thay container, DNS và rollback là thao tác thay đổi môi trường, cần phê duyệt đúng phạm vi theo [deployment policy](../policies/aws-deployment-approval.md). Tài liệu này không phải sự phê duyệt hay một script tự động chạy.
@@ -54,25 +55,118 @@ unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_SECURITY_TOK
 unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE
 ```
 
-Nhập các giá trị thật bằng prompt; không gõ dấu `<...>` hay dấu `\<...>`:
+Lần đầu nhập các giá trị thật bằng prompt; các lần sau source file ở mục 2.2 trước rồi bỏ qua những prompt đã có giá trị. Không gõ dấu `<...>` hay dấu `\<...>`:
 
 ```bash
-read -r -p 'Đường dẫn checkout chứa Terraform đã review: ' PROJECT_ROOT
-read -r -p 'Đường dẫn Terraform root staging: ' TF_ROOT
-read -r -p 'Đường dẫn file input riêng của operator: ' TFVARS_FILE
-read -r -p 'AWS account ID được duyệt: ' ACCOUNT_ID
-read -r -p 'Profile monitoring: ' MONITOR_PROFILE
-read -r -p 'Profile read-only planning: ' PLAN_PROFILE
-read -r -p 'Profile provisioning được cấp quyền riêng: ' DEPLOY_PROFILE
-read -r -p 'Profile publication ECR/S3: ' PUBLISH_PROFILE
+[[ -n ${PROJECT_ROOT:-} ]] || read -r -p 'Đường dẫn checkout chứa Terraform đã review: ' PROJECT_ROOT
+[[ -n ${TF_ROOT:-} ]] || read -r -p 'Đường dẫn Terraform root staging: ' TF_ROOT
+[[ -n ${TFVARS_FILE:-} ]] || read -r -p 'Đường dẫn file input riêng của operator: ' TFVARS_FILE
+[[ -n ${ACCOUNT_ID:-} ]] || read -r -p 'AWS account ID được duyệt: ' ACCOUNT_ID
+[[ -n ${MONITOR_PROFILE:-} ]] || read -r -p 'Profile monitoring: ' MONITOR_PROFILE
+[[ -n ${PLAN_PROFILE:-} ]] || read -r -p 'Profile read-only planning: ' PLAN_PROFILE
+[[ -n ${DEPLOY_PROFILE:-} ]] || read -r -p 'Profile provisioning được cấp quyền riêng: ' DEPLOY_PROFILE
+[[ -n ${PUBLISH_PROFILE:-} ]] || read -r -p 'Profile publication ECR/S3: ' PUBLISH_PROFILE
 REGION='ap-southeast-2'
 ACM_REGION='us-east-1'
 cd "${PROJECT_ROOT}"
 ```
 
-`TF_ROOT` phải chứa code đã review, không phải checkout cũ còn region khác. Có thể dùng input riêng từ checkout khác bằng `-var-file`, nhưng sau apply phải tiếp tục dùng **cùng Terraform root và state**. Nếu chuyển sang terminal khác hoặc vào EC2, các biến ở terminal cũ không tự chuyển theo; nhập lại các metadata cần thiết.
+`TF_ROOT` phải chứa code đã review, không phải checkout cũ còn region khác. Có thể dùng input riêng từ checkout khác bằng `-var-file`, nhưng sau apply phải tiếp tục dùng **cùng Terraform root và state**. Biến chỉ tồn tại trong shell hiện tại; đóng terminal, thoát root shell hoặc mở SSM session mới sẽ mất biến chưa lưu. Dùng mục 2.1–2.3 để lưu/nạp metadata; local và EC2 có file riêng, không tự đồng bộ giữa hai máy.
 
 Theo `AGENTS.md`, agent không được mở/print `.env`, `*.tfvars`, `*.tfstate`, private key hoặc credential files. Những lệnh Terraform trong tài liệu là thao tác operator tự thực hiện sau phê duyệt; không yêu cầu gửi các file đó cho agent.
+
+### 2.1. Lưu biến thao tác vào file env riêng
+
+Chỉ lưu metadata cần tái sử dụng: đường dẫn, tên profile, account/region, outputs, image digests và secret **ARN/Version ID**. Không lưu AWS access keys/session tokens, passwords, JWT/session secrets, Google private key hoặc secret payload vào file này; không dump `env`, `printenv`, `export -p` hay toàn bộ shell. Tên profile được giữ lại nhưng phiên đăng nhập AWS hết hạn vẫn phải đăng nhập lại.
+
+| Nơi chạy | File do operator quản lý | Nội dung |
+| --- | --- | --- |
+| Local, Bash | `$HOME/.config/examtopics/staging.local.env` | Đường dẫn Terraform/input/artifacts, profile names, outputs và metadata release |
+| EC2, root Bash | `/etc/examtopics/deploy.staging.env` | Metadata host, ECR images và secret version |
+| EC2, runtime API | `/etc/examtopics/api.env` | Secret backend lấy từ Secrets Manager theo mục 10; không source vào shell |
+
+Hai file context là **Bash-sourceable env**, không phải Docker `--env-file` hay Terraform `*.tfvars`. Dùng `printf %q` để bảo toàn khoảng trắng, dấu nháy, `$` và ký tự đặc biệt khi source. Không copy context local lên EC2 vì đường dẫn/profile không áp dụng cho instance role; không dùng context staging cho production. File nằm ngoài repo, thư mục quyền 700/file 600; agent không đọc các file env thật này.
+
+Trong **mỗi Bash session cần lưu biến**, định nghĩa hàm dưới một lần (dùng cùng khối trên local hoặc EC2). Hàm chỉ ghi allowlist; không gọi AWS hay thay container. Trên EC2, việc tạo/sửa file host vẫn thuộc thao tác host configuration cần được duyệt.
+
+```bash
+save_deploy_context() (
+  set -e
+  set +u
+  set +x
+  umask 077
+
+  local context_file context_dir context_tmp context_key
+  local -a context_keys
+  case "${1:-}" in
+    local)
+      context_dir="${HOME}/.config/examtopics"
+      context_file="${context_dir}/staging.local.env"
+      context_keys=(PROJECT_ROOT TF_ROOT TFVARS_FILE ACCOUNT_ID REGION ACM_REGION
+        MONITOR_PROFILE PLAN_PROFILE DEPLOY_PROFILE PUBLISH_PROFILE
+        REPO REGISTRY REPOSITORY_NAME FRONTEND_BUCKET FRONTEND_URL API_URL
+        INSTANCE_ID API_IPV4 CF_DOMAIN CF_ID SECRET_ARN SECRET_VERSION_ID
+        REVIEWED_COMMIT RELEASE_STORE RELEASE RELEASE_DIR CADDY_TAG CADDY_SOURCE
+        API_DIGEST PROXY_DIGEST API_IMAGE PROXY_IMAGE DESTROY_DIR)
+      ;;
+    ec2)
+      context_dir='/etc/examtopics'
+      context_file="${context_dir}/deploy.staging.env"
+      context_keys=(ACCOUNT_ID REGION API_HOST REPO REGISTRY API_IMAGE PROXY_IMAGE
+        SECRET_ARN SECRET_VERSION_ID)
+      ;;
+    *) echo 'Dùng: save_deploy_context local hoặc ec2' >&2; return 1 ;;
+  esac
+
+  mkdir -p "${context_dir}"
+  chmod 700 "${context_dir}"
+  context_tmp="$(mktemp "${context_file}.tmp.XXXXXX")"
+  trap 'rm -f "${context_tmp}"' EXIT
+  for context_key in "${context_keys[@]}"; do
+    if [[ -n ${!context_key} ]]; then
+      printf '%s=%q\n' "${context_key}" "${!context_key}" >> "${context_tmp}"
+    fi
+  done
+  chmod 600 "${context_tmp}"
+  mv -f "${context_tmp}" "${context_file}"
+)
+```
+
+Sau khi nhập biến local ở mục 2, lưu ngay:
+
+```bash
+save_deploy_context local
+```
+
+Hàm chụp các biến hiện có, không tự merge file cũ. Khi quay lại từ session mới, **source file trước khi sửa/lưu** để không làm mất các biến chưa nạp. Không chạy hàm trong shell trống để ghi đè context đã có. Chạy lại hàm sau mỗi lần thay đổi giá trị muốn giữ; không chỉ lưu lần đầu.
+
+### 2.2. Lần sau trên local: source thay cho nhập lại
+
+Mở Bash dành cho deploy, chạy phần `umask`, tắt tracing và unset ambient AWS credentials ở đầu mục 2, rồi nạp **file do chính operator tạo và kiểm soát**:
+
+```bash
+source "${HOME}/.config/examtopics/staging.local.env"
+: "${PROJECT_ROOT:?Thiếu PROJECT_ROOT}" "${TF_ROOT:?Thiếu TF_ROOT}"
+: "${TFVARS_FILE:?Thiếu TFVARS_FILE}" "${ACCOUNT_ID:?Thiếu ACCOUNT_ID}"
+cd "${PROJECT_ROOT}"
+```
+
+Nếu file chưa có, dùng prompt lần đầu. `source` chạy shell code nên không source file từ nguồn không tin cậy hoặc file người khác có thể sửa. Không tự source qua `.bashrc`/`.zshrc` để tránh vô tình dùng staging ở terminal khác. Metadata không cần `export` hàng loạt: các lệnh AWS trong tài liệu truyền profile/region rõ ràng, frontend build truyền URLs ở đúng command.
+
+Sau source, kiểm tra lại target và quyền ở mục 3; refresh outputs mục 5 khi hạ tầng/domain đổi rồi lưu lại. Release ID, reviewed commit, image digests và secret version là **ảnh chụp lần trước**, không tự đại diện release mới. Với release mới vẫn làm mục 7–8, cập nhật metadata EC2 theo release record; source file không phải deployment approval và không chứng minh target còn đúng. Hàm lưu không được giữ qua session; chạy lại khối định nghĩa ở mục 2.1 trước khi cần lưu tiếp.
+
+### 2.3. Khi nào cần lưu lại
+
+| Sau bước | Lệnh / việc cần làm |
+| --- | --- |
+| Mục 2: nhập đường dẫn và profiles local | `save_deploy_context local` |
+| Mục 5: lấy/refresh Terraform outputs | `save_deploy_context local` |
+| Mục 6: chọn secret version | Gán `SECRET_VERSION_ID` từ metadata của version được duyệt rồi lưu trên máy đang thao tác |
+| Mục 7–8: tạo release, chọn images/digests | `save_deploy_context local`; không ghi đè record của release trước cần rollback |
+| Mục 9–10: chọn metadata/secret version trên EC2 | `save_deploy_context ec2`; lần sau source theo mục 9 |
+| Mục 17: chọn thư mục lưu destroy plan | `save_deploy_context local`; không lưu approval, hash đã duyệt hoặc coi saved path là quyền destroy |
+
+File context phục vụ nhập lại nhanh; release record ở mục 16 vẫn phải giữ lịch sử release/rollback. Không lưu `COST_START`/`COST_END`, kết quả credits/spend, AWS credentials hay approval vào context; tính/kiểm tra mới mỗi lần. Không lưu `API_LATEST`/`PROXY_LATEST`/`DESTROY_PLAN`: suy ra lại từ metadata đã kiểm tra.
 
 ## 3. Kiểm tra account Free plan và chi phí
 
@@ -168,7 +262,7 @@ CF_ID="$(terraform -chdir="${TF_ROOT}" output -raw frontend_distribution_id)"
 SECRET_ARN="$(terraform -chdir="${TF_ROOT}" output -raw api_environment_secret_arn)"
 ```
 
-Đây là metadata; không lưu outputs thật vào tài liệu chia sẻ. Ghi chúng vào release record riêng. Outputs không chứng minh app đã chạy.
+Sau khi đã kiểm tra outputs đúng target, chạy `save_deploy_context local` (hàm ở mục 2.1) để giữ metadata cho session sau. Đây là metadata; không lưu outputs thật vào tài liệu chia sẻ. Ghi chúng vào release record riêng. Outputs không chứng minh app đã chạy.
 
 | Nơi cấu hình | Thiết lập |
 | --- | --- |
@@ -349,7 +443,17 @@ docker --version
 
 Cài bản vá AL2023 đã duyệt; nếu chưa có AWS CLI, dùng cách cài chính thức cho AL2023 x86_64 trước khi tiếp tục. Không chép local AWS credentials lên EC2. Instance role được dùng bởi AWS CLI trên host, không truyền role credentials vào containers; không đổi IMDS hop limit chỉ để containers lấy credentials.
 
-Nhập lại metadata trong **terminal EC2**, vì biến từ Mac không tồn tại ở đây:
+Trong **terminal EC2 root Bash**, lần đầu nhập metadata theo khối dưới. Nếu đã lưu context, source file trước rồi bỏ qua khối prompt; với release mới, cập nhật `API_IMAGE`, `PROXY_IMAGE`, `SECRET_VERSION_ID` từ release record đã duyệt, không dùng giá trị cũ theo thói quen:
+
+```bash
+source /etc/examtopics/deploy.staging.env
+: "${ACCOUNT_ID:?Thiếu ACCOUNT_ID}" "${REGION:?Thiếu REGION}"
+: "${REPO:?Thiếu REPO}" "${API_HOST:?Thiếu API_HOST}"
+```
+
+Nếu file chưa tồn tại thì dùng prompt lần đầu, không source file `api.env`. Dùng instance role và không source local AWS profiles/credentials trên EC2. Đăng nhập bằng `sudo -i`/mở Bash **trước khi source**, vì shell mới không giữ các biến shell cũ.
+
+**Khối prompt lần đầu:**
 
 ```bash
 read -r -p 'AWS account ID được duyệt: ' ACCOUNT_ID
@@ -364,6 +468,16 @@ REGISTRY="${REPO%%/*}"
 API_LATEST="${REPO}:api-latest"
 PROXY_LATEST="${REPO}:proxy-latest"
 ```
+
+Sau khi nhập hoặc source và cập nhật metadata, tính lại các giá trị suy ra (cũng chạy khi bỏ qua prompt):
+
+```bash
+REGISTRY="${REPO%%/*}"
+API_LATEST="${REPO}:api-latest"
+PROXY_LATEST="${REPO}:proxy-latest"
+```
+
+Chạy khối định nghĩa hàm ở mục 2.1 trong Bash EC2, rồi `save_deploy_context ec2`. Chỉ lưu sau khi đã đối chiếu metadata với release record; khi chọn secret version mới, lưu lại context sau khi xác nhận version. File này bền qua logout/reboot nếu volume còn tồn tại; terminate EC2/xóa volume sẽ mất file, nên giữ release record ở nơi quản lý riêng. Không gửi context hoặc secret file vào chat.
 
 Đối chiếu account/region/repository trong `REPO`, cả hai image URIs và secret ARN với release đã duyệt. `API_IMAGE`/`PROXY_IMAGE` phải là các URI `${REPO}@sha256:...` từ release record, không phải latest tags. `API_HOST` chỉ là hostname ASCII, không chứa slash, dấu nháy, khoảng trắng hoặc newline. Metadata không phải secrets, nhưng cũng không đưa vào tài liệu public. Không nhập secret payload ở prompt.
 
@@ -537,7 +651,7 @@ Checklist nghiệm thu trước khi đánh dấu release thành công:
 
 ## 13. Cập nhật release trên môi trường đang chạy
 
-Không chạy Terraform lại nếu chỉ đổi source và hạ tầng không đổi. Không dựng lại Atlas/OAuth/DNS cho mỗi release. Khi bắt đầu từ terminal mới: làm mục 2, mục 3 và phần lấy outputs mục 5 trước; trên EC2 nạp lại metadata và pull images ở mục 9 nhưng không chạy lại install/network/Caddyfile bootstrap. Nếu chỉ đổi secret, bỏ qua build/publish mới và dùng lại API/proxy digests đã review trong release record.
+Không chạy Terraform lại nếu chỉ đổi source và hạ tầng không đổi. Không dựng lại Atlas/OAuth/DNS cho mỗi release. Khi bắt đầu từ terminal mới: làm mục 2, mục 3 và phần lấy outputs mục 5 trước; trên EC2 source context, cập nhật metadata theo release mới và pull images ở mục 9 nhưng không chạy lại install/network/Caddyfile bootstrap. Nếu chỉ đổi secret, bỏ qua build/publish mới và dùng lại API/proxy digests đã review trong release record.
 
 1. Xác minh target, Free plan/credits, chi phí; chạy quality gates và build từ commit đã review như mục 7. Tạo release ID mới và giữ artifact frontend.
 2. Review/scan, publish cả `api-${RELEASE}`/`proxy-${RELEASE}` và `api-latest`/`proxy-latest` theo mục 8. Với proxy không đổi, dùng lại digest Caddy đã review để tạo proxy release tag mới và cập nhật proxy latest, không cần build lại Caddy. Với secret không đổi, dùng lại version đã ghi; nếu đổi, tạo version mới và ghi rollback version.
@@ -641,6 +755,119 @@ Release record riêng tối thiểu cần có:
 | Rollback | Previous release đủ artifacts, tương thích dữ liệu, DNS cũ nếu cutover |
 
 Theo dõi sau deploy: EC2 status, CPU credits, memory/đĩa theo công cụ được duyệt, log rotation, TLS renewal, Free plan expiration/credits và chi phí gross. Alarm EC2 hiện không có email action và không phải HTTP monitor; Budget chỉ tạo nếu có email input, không chặn chi tiêu. Dừng EC2 không xóa EBS/EIP/storage charges. Trước cleanup local, bảo toàn Terraform state và release artifacts trên nơi lưu trữ riêng được quản lý; không xóa worktree đang giữ state duy nhất.
+
+## 17. Xóa toàn bộ tài nguyên staging
+
+Đây là hướng dẫn **tháo dỡ staging vĩnh viễn**, không phải bước đổi domain, cập nhật release hay rollback. “Tất cả” chỉ gồm tài nguyên staging đã kiểm kê và được duyệt; không xóa mọi tài nguyên trong account theo tên/prefix. Render production, Atlas production, DNS production, zone DNS, domain đăng ký, email và tài nguyên dùng chung phải giữ nguyên. Các ví dụ tiếp tục dùng domain minh họa; lấy hostname thật từ inventory đã duyệt.
+
+Tài liệu không cho phép agent thực hiện xóa. Mỗi thao tác cloud-changing, kể cả disable webhook, empty bucket, xóa images, terminate, release IP và schedule deletion, cần phê duyệt exact operation riêng theo [deployment policy](../policies/aws-deployment-approval.md). Read-only inventory/live plan cũng cần cấp quyền trước. Không dùng `-auto-approve`, không mở rộng quyền khi AccessDenied. Xác minh account/region, Free plan, credits và chi phí theo policy trước thao tác; nếu không đáp ứng guardrails thì dừng để chủ tài khoản xử lý/phê duyệt chính sách, không nâng Paid hoặc tự bỏ qua điều kiện.
+
+### 17.1. Chuẩn bị chung cho cả hai cách
+
+1. Chốt dừng staging, khoảng gián đoạn và retention; bảo toàn release record, frontend artifacts, dữ liệu staging cần giữ và backup state trên nơi lưu trữ hạn chế quyền **ngoài bucket/EC2 sắp xóa**. State, saved plan và secret payload không đưa vào Git/chat/log. Không đọc/in `.env`, `*.tfvars`, `*.tfstate` để làm inventory; người vận hành quản lý chúng riêng. Không tạo snapshot/backup cloud mới nếu chưa có phê duyệt và dự toán riêng.
+2. Với authorized reads, lập bảng từng resource ID/ARN, account, region, chủ sở hữu, có trong Terraform state hay không, có dùng chung không, retention và thao tác xóa. Account dùng cho staging không chứng minh mọi resource trong đó đều dành riêng cho ứng dụng. Kiểm tra cả regional resources, CloudFront/IAM global và ACM ở `us-east-1`.
+3. Ngừng nguồn ghi trước khi xóa storage: tắt webhook CodeBuild staging và các scheduler/deploy triggers khác đã kiểm kê, ngừng khởi chạy build thủ công; chờ tất cả CodeBuild/SSM operations kết thúc. Nếu phải stop build/command, cần phê duyệt riêng và xác minh thực sự đã dừng trên EC2; stop build không chứng minh SSM command đã dừng. Không xóa release lock để “mở đường”.
+4. Ghi lại DNS targets/TTL rồi gỡ đúng frontend/API staging records (gồm hostname cũ còn tồn tại) theo phê duyệt riêng. Không gỡ ACM validation CNAME trước khi xác định certificate đó sẽ bị xóa và không còn dùng chung. DNS removal không lập tức chặn client còn cache; cần dừng workloads trước khi empty storage.
+5. Chọn **một** cách dưới. Nếu state chính xác còn tồn tại, ưu tiên Terraform để giữ quan hệ phụ thuộc. Không trộn manual delete và destroy đồng thời; không tạo state mới hoặc import hàng loạt để thay thế state bị mất.
+
+### 17.2. Cách A — Terraform với saved destroy plan
+
+Terraform root hiện quản lý VPC/subnet/routes/internet gateway/security group, EC2/EBS root/EIP, instance IAM role/profile, ECR, frontend S3/CloudFront/OAC/function/headers policy, secret metadata, EC2 alarm và Budget tùy input. AMI là data source, không bị xóa. Terraform **không tự xóa** ACM, Cloudflare DNS, CodeBuild và các tài nguyên tạo riêng cho pipeline, Atlas hoặc Google; làm tiếp mục 17.4.
+
+**Trước destroy plan:**
+
+- Dùng đúng checkout, Terraform/provider versions và **state staging hiện có**, đúng backend/workspace. Người vận hành sao lưu state an toàn; agent không mở/in state. Nếu thiếu state, thấy empty state bất ngờ hoặc target không chắc chắn: dừng, tìm bản backup; không suy ra “không có gì cần xóa”.
+- Sau khi traffic/builds/SSM đã ngừng, dừng API/proxy trên EC2 bằng thao tác đã duyệt để ngăn runtime tiếp tục ghi trong quá trình cleanup. Không xóa instance bằng Console nếu chọn để Terraform quản lý destroy.
+- Frontend bucket có versioning và không bật `force_destroy`: sau khi backup/retention đã chốt, S3 Console → đúng bucket → **Empty**; xóa mọi current/noncurrent version và delete marker, dọn incomplete multipart uploads. Nếu có Object Lock/legal hold/MFA Delete, dừng để review retention/quyền; không bypass. `aws s3 rm --recursive` không làm rỗng lịch sử version. **Giữ bucket** cho Terraform xóa.
+- ECR không bật `force_delete`: xóa toàn bộ images/tags/untagged manifests đã duyệt trong đúng repository, gồm API/proxy release và latest nếu có; xử lý artifact dependencies theo Console. **Giữ repository** cho Terraform xóa. Không đổi HCL sang force-delete để né review dữ liệu.
+- Mỗi cleanup ở trên là destructive operation riêng. Chuẩn bị plan sau cleanup để không thay đổi đối tượng đã review giữa plan và apply.
+
+Các lệnh dưới dành cho **người vận hành đã được cấp quyền**, chạy từng bước trên máy local. Chọn thư mục artifacts private ngoài repo; không dùng deployment profile rộng làm fallback. Planning identity cần quyền đọc và quyền backend lock đã duyệt nếu backend yêu cầu.
+
+```bash
+# Source context local theo mục 2.2 trước; chỉ hỏi biến còn thiếu.
+[[ -n ${TF_ROOT:-} ]] || read -r -p 'Terraform root staging đã xác minh: ' TF_ROOT
+[[ -n ${TFVARS_FILE:-} ]] || read -r -p 'Đường dẫn input staging riêng: ' TFVARS_FILE
+[[ -n ${DESTROY_DIR:-} ]] || read -r -p 'Thư mục private lưu destroy plan, đã tồn tại: ' DESTROY_DIR
+[[ -n ${PLAN_PROFILE:-} ]] || read -r -p 'AWS profile planning đã duyệt: ' PLAN_PROFILE
+[[ -n ${DEPLOY_PROFILE:-} ]] || read -r -p 'AWS profile deployment đã duyệt: ' DEPLOY_PROFILE
+# Nếu đã định nghĩa hàm mục 2.1 trong Bash hiện tại:
+save_deploy_context local
+DESTROY_PLAN="${DESTROY_DIR}/staging-destroy.tfplan"
+```
+
+Sau authorization cho identity check/planning, xác minh account và workspace; không tự đổi backend/workspace để làm plan chạy được:
+
+```bash
+AWS_PROFILE="${PLAN_PROFILE}" aws sts get-caller-identity   --region ap-southeast-2 --no-cli-pager
+AWS_PROFILE="${PLAN_PROFILE}" terraform -chdir="${TF_ROOT}" workspace show
+```
+
+Lập saved destroy plan, bảo vệ file bằng umask. Operator review đầy đủ các địa chỉ/resource IDs và số lượng add/change/destroy trong môi trường private; saved plan có thể chứa dữ liệu nhạy cảm, không copy raw output vào chat/CI log.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  AWS_PROFILE="${PLAN_PROFILE}" terraform -chdir="${TF_ROOT}" plan     -destroy -input=false -var-file="${TFVARS_FILE}" -out="${DESTROY_PLAN}"
+)
+shasum -a 256 "${DESTROY_PLAN}"
+```
+
+Nếu provider/permissions/state refresh lỗi, không dùng `-refresh=false` hoặc `-target` để bỏ qua. Plan phải chỉ chứa tài nguyên staging định tháo dỡ, không có create/update bất ngờ, không chứa tài nguyên dùng chung/production. Trình approval report với digest, account, region, environment, chi phí còn lại, dữ liệu mất vĩnh viễn và phương án khôi phục từ backup (không phải undo). Xin xác nhận riêng `APPROVE AWS STAGING DESTROY <PLAN_ID> <ACCOUNT_ID>`.
+
+Chỉ sau approval, recheck identity của deployment profile, guardrails và SHA-256 khớp report. **Saved-plan apply thực thi ngay, không hỏi lại tương tác**; không coi việc chạy được command là human approval. Chạy chính plan đã duyệt:
+
+```bash
+AWS_PROFILE="${DEPLOY_PROFILE}" terraform -chdir="${TF_ROOT}" apply   -input=false "${DESTROY_PLAN}"
+```
+
+Không chạy `terraform destroy` thay cho saved plan: lệnh đó lập một plan mới. Nếu partial failure, giữ state và logs đã lọc, kiểm kê phần còn lại rồi tạo/review/phê duyệt plan mới; không retry apply hoặc rollback cloud tự động. CloudFront có thể mất thời gian disable/delete; không cắt ngang vì chờ lâu rồi xóa state. Secret theo HCL có recovery window **7 ngày**, nên destroy thành công có thể chỉ mới schedule deletion. Xác nhận cả mục 17.4–17.5 trước khi kết luận staging đã được dọn hết.
+
+### 17.3. Cách B — Xóa thủ công bằng Console
+
+Chỉ chọn cách này sau inventory/phê duyệt ở mục 17.1. Nếu có Terraform state, bảo toàn nó và ghi nhận từng manual deletion; ngừng mọi pipeline/apply có thể tạo lại tài nguyên. Không xóa state hoặc dùng `state rm` để che tài nguyên còn sống. Sau cùng người vận hành reconcile bằng quy trình refresh-only được review/phê duyệt riêng nếu cần; không chạy apply cấu hình thông thường để “đồng bộ”.
+
+| Thứ tự | Console / thao tác cho đúng staging resource | Điểm kiểm tra |
+| --- | --- | --- |
+| 1 | CodeBuild: disable/delete webhook, dừng/wait builds và SSM commands như mục 17.1; xóa project sau khi không còn hoạt động | Xóa project không thay cho kiểm tra jobs/commands; logs/S3/ECR/IAM có thể còn |
+| 2 | CloudFront: disable distribution → chờ triển khai xong → delete → chờ hoàn tất | Giữ S3 origin tồn tại đến khi distribution xóa xong; với OAC không xóa bucket trước distribution |
+| 3 | CloudFront: xóa OAC, function (các stage nếu còn), custom response headers policy sau khi mọi distribution đã bỏ liên kết | Không xóa managed policies hoặc tài nguyên đang được distribution khác dùng |
+| 4 | EC2: terminate đúng instance staging, chờ terminated | Không chỉ Stop; root EBS theo HCL là DeleteOnTermination, xác minh thực tế; dọn riêng extra volumes/snapshots/AMIs chỉ khi có trong inventory và retention cho phép |
+| 5 | EC2: disassociate nếu cần và **Release Elastic IP**, xóa instance profile/role attachments khi không còn dùng | Terminate không tự release EIP; không release IP còn được host khác dùng |
+| 6 | S3: Empty frontend bucket gồm mọi versions/delete markers và incomplete uploads → Delete bucket | Chốt backup trước; không chỉ xóa các objects đang thấy ở chế độ mặc định |
+| 7 | ECR: xóa đúng repository cùng images sau khi ngừng consumers và lưu artifacts cần giữ | Console deletion xóa cả images, không thể undo |
+| 8 | Secrets Manager: schedule deletion secret staging sau khi mọi consumer đã dừng, chọn recovery window 7 ngày hoặc retention đã duyệt | Không force-delete-without-recovery; replicas nếu có phải xử lý trước; secret không còn truy cập được khi scheduled |
+| 9 | CloudWatch: xóa alarm EC2 riêng; IAM: tháo instance profile khỏi role rồi xóa profile, inline policies và role staging | Không đụng execution identity đang dùng teardown; shared policies giữ nguyên |
+| 10 | VPC: sau khi instance ENI đã được giải phóng, xóa security group và rule riêng; disassociate route table, xóa subnet/custom route table; detach/delete internet gateway rồi delete VPC | Main/default resources được xử lý theo VPC; dependency violation phải tìm consumer, không xóa ENI/resource không rõ chủ sở hữu |
+| 11 | AWS Budgets: xóa budget riêng chỉ sau khi xác nhận không còn nhu cầu giám sát phần tài nguyên đang cleanup | Giữ budget dùng chung và billing access; không thay account plan |
+
+Nếu phát hiện thêm NAT Gateway, load balancer, endpoints, extra EIP hoặc service ngoài thiết kế, ghi vào inventory và xin scope riêng; không suy ra chúng an toàn để xóa. Làm tiếp mục 17.4 cho các thành phần ngoài root Terraform.
+
+### 17.4. Tài nguyên ngoài Terraform — phải kiểm tra ở cả hai cách
+
+| Thành phần | Cách dọn sau phê duyệt riêng |
+| --- | --- |
+| CodeBuild / SSM | Xóa project/webhook nếu chưa làm; xác nhận không còn build/SSM command chạy, rồi xóa custom SSM document dành riêng pipeline nếu có. Không xóa AWS-managed documents |
+| Release/control S3 bucket | Archive artifacts/state/release records cần giữ ra nơi khác; sau khi mọi writer đã dừng, Empty **mọi version/delete marker**, incomplete uploads rồi Delete. Đây là retire toàn bộ pipeline, không phải lock recovery trong hệ thống còn hoạt động |
+| CodeConnections / GitHub App | Xóa connection dedicated khi không còn project dùng; chỉ revoke quyền repo/uninstall GitHub App nếu installation không phục vụ repo/service khác; giữ GitHub CI và Render integration production |
+| Pipeline IAM | Sau khi mọi operation kết thúc: xóa service/monitor/deploy roles và customer-managed policies chỉ dùng staging, inline policies và attachments tương ứng. Giữ planning/deployment/billing identity cần cho cleanup đến cuối, không xóa role đang dùng hoặc role dùng chung |
+| CloudWatch Logs / KMS | Export/archive logs cần giữ theo retention được duyệt trước; xóa log group riêng. Chỉ schedule deletion customer-managed KMS key sau khi không còn logs/artifacts/backups cần decrypt và không còn consumer; waiting period **7–30 ngày**. Không xóa key dùng chung; PendingDeletion làm key không dùng được, không chờ đến ngày xóa mới mất khả năng decrypt |
+| ACM `us-east-1` | Sau khi CloudFront đã xóa và certificate không còn In use, xóa các certificate staging cũ/mới đã kiểm kê. Gỡ đúng validation CNAME chỉ khi không được certificate khác dùng; không xóa certificate production hoặc wildcard dùng chung |
+| DNS | Gỡ đúng frontend/API staging records cũ và mới đã kiểm kê; kiểm tra cả A/AAAA/CNAME. Không xóa zone, nameservers, apex, production hay email records |
+| Atlas | Gỡ IP allowlist `/32` của EC2 staging nếu không còn consumer. Xóa database user/database/cluster/project **chỉ khi dành riêng staging**, đã backup và có phê duyệt riêng; nếu cluster shared thì chỉ dọn phần staging, giữ production. Không xóa cả cluster chỉ vì muốn bỏ allowlist |
+| Google OAuth / Sheets | Xóa staging redirect URIs/origins; chỉ xóa client/service account/keys/fixture khi dành riêng staging và không còn consumer. Giữ dữ liệu cần retention; không disable API hoặc xóa Google Cloud project dùng chung |
+| Các tài nguyên từng tạo thêm | Kiểm kê snapshots/backup vault/recovery points, AMIs/EBS, log exports, S3 replication/log buckets, extra regions hoặc tài nguyên của các lần thử trước; xử lý retention và phê duyệt từng target, không chạy script xóa toàn account |
+
+### 17.5. Xác nhận hoàn tất và kiểm tra chi phí
+
+- Ghi từng resource: đã xóa / pending deletion kèm ngày dự kiến / cố ý giữ và lý do. Đối chiếu inventory với authorized Console/CLI reads, các region đã dùng và global services; Terraform thành công hoặc state rỗng không chứng minh account đã sạch.
+- Xác nhận không còn EC2 chạy, EIP allocated, EBS/snapshots không cần, S3 versions/multipart uploads, ECR images, CodeBuild builds/project, log groups hoặc KMS key active ngoài retention đã duyệt. Đừng tạo build mới để “test đã xóa”.
+- Secret/KMS còn trong recovery/waiting window phải được theo dõi đến kết quả cuối; không báo là đã xóa vĩnh viễn khi mới schedule. Giữ state/plan/approval records an toàn theo retention, không xóa bản state duy nhất để dọn workspace.
+- Kiểm tra billing/spend sau khi dữ liệu usage được cập nhật; phí đã phát sinh vẫn có thể xuất hiện sau teardown. Cost Explorer/API đọc có thể tính phí, chỉ dùng khi có authorization tương ứng. Không cam kết bill bằng 0 ngay sau khi xóa.
+- Chỉ kết thúc khi từng resource đã có kết quả hoặc retention owner rõ ràng, production vẫn hoạt động và không còn nguồn ghi/tự deploy lại staging. Khôi phục sau teardown là một deployment mới từ backups với phê duyệt mới.
+
+Nguồn chính thức: [saved destroy plan](https://developer.hashicorp.com/terraform/cli/commands/plan), [apply saved plan](https://developer.hashicorp.com/terraform/cli/commands/apply), [delete CloudFront](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/HowToDeleteDistribution.html), [empty versioned S3 bucket](https://docs.aws.amazon.com/AmazonS3/latest/userguide/empty-bucket.html), [delete ECR repository](https://docs.aws.amazon.com/AmazonECR/latest/userguide/repository-delete.html), [Secrets Manager deletion](https://docs.aws.amazon.com/secretsmanager/latest/userguide/manage_delete-secret.html), [KMS deletion](https://docs.aws.amazon.com/kms/latest/developerguide/deleting-keys.html).
 
 ## Tham chiếu
 
