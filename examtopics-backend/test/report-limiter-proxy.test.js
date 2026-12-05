@@ -20,6 +20,7 @@ delete process.env.MONGO_URI;
 const parseTrustProxy = require('../utils/trustProxy');
 const Sheets = require('../services/sheetsService');
 const { createReportRouter } = require('../routes/reportRoutes');
+const { createMemoryCounter } = require('./support/memoryCounters');
 
 // SEC-022: the report limiter keys on req.ip; TRUST_PROXY is an explicit hop count only.
 
@@ -59,10 +60,10 @@ test('the app applies a valid TRUST_PROXY and refuses to start with an unsafe on
 
 const report = JSON.stringify({ examId: 'saa-c03', topicNumber: 1, questionNumber: 2, reason: 'Other' });
 
-function isolatedApp(trustProxy) {
+function isolatedApp(trustProxy, counter = createMemoryCounter()) {
   const app = express();
   if (trustProxy) app.set('trust proxy', trustProxy);
-  app.use('/report', createReportRouter());
+  app.use('/report', createReportRouter({ counter }));
   return app;
 }
 
@@ -115,10 +116,39 @@ test('a client cannot escape its bucket by spoofing the leftmost X-Forwarded-For
   assert.equal(await post(app, { peer: PROXY, forwarded: '203.0.113.200, 198.51.100.7' }), 429);
 });
 
-test('limiter state is per router instance', async (t) => {
+test('limiter state is per counter store', async (t) => {
   t.mock.method(Sheets, 'appendRow', async () => {});
   const first = isolatedApp(false);
   for (let i = 1; i <= 5; i += 1) await post(first, { peer: '192.0.2.50' });
   assert.equal(await post(first, { peer: '192.0.2.50' }), 429);
   assert.equal(await post(isolatedApp(false), { peer: '192.0.2.50' }), 200);
+});
+
+test('instances sharing one counter store share the per-client and total limits', async (t) => {
+  t.mock.method(Sheets, 'appendRow', async () => {});
+  const shared = createMemoryCounter();
+  const first = isolatedApp(false, shared);
+  const second = isolatedApp(false, shared);
+  for (let i = 1; i <= 5; i += 1) {
+    assert.equal(await post(i % 2 ? first : second, { peer: '192.0.2.60' }), 200);
+  }
+  assert.equal(await post(second, { peer: '192.0.2.60' }), 429);
+  assert.equal(await post(first, { peer: '192.0.2.60' }), 429);
+});
+
+test('limiter keys hold a keyed digest of the client address, not the address or its plain hash', async (t) => {
+  t.mock.method(Sheets, 'appendRow', async () => {});
+  const counter = createMemoryCounter();
+  await post(isolatedApp(false, counter), { peer: '192.0.2.70' });
+  const keys = [...counter.counts.keys()].join(' ');
+  assert.doesNotMatch(keys, /192\.0\.2\.70/);
+  const plain = require('node:crypto').createHash('sha256').update('192.0.2.70').digest('base64url').slice(0, 32);
+  assert.equal(keys.includes(plain), false);
+});
+
+test('the limiter fails closed when the shared counter is unavailable', async (t) => {
+  t.mock.method(Sheets, 'appendRow', () => assert.fail('A report must not be written without a limit decision'));
+  t.mock.method(console, 'error', () => {});
+  const counter = { async increment() { throw new Error('synthetic-counter-outage'); } };
+  assert.equal(await post(isolatedApp(false, counter), { peer: '192.0.2.80' }), 503);
 });

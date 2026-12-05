@@ -14,6 +14,8 @@ router.get('/exams', getUserFromToken, examController.getAllExams);
 router.get('/exams/metadata/info', getUserFromToken, examController.getMetadata);
 router.get('/exams/me/created', authenticateToken, examController.getMyExams);
 router.get('/exams/:code/export', authenticateToken, examController.exportExam);
+router.post('/exams/:code/exports', authenticateToken, examController.createExportSnapshot);
+router.get('/exams/:code/exports/:snapshot', authenticateToken, examController.getExportPart);
 router.get('/exams/:code', getUserFromToken, examController.getExamByCode);
 router.get('/questions/:code/:questionNumber', getUserFromToken, examController.getQuestionByExamAndNumber);
 router.get('/questions/:code', getUserFromToken, examController.getQuestionsByExamCode);

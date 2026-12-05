@@ -1,64 +1,21 @@
-const { randomUUID } = require('node:crypto');
-const express = require('express');
-const cors = require('cors');
-const helmet = require('helmet');
 require('dotenv').config();
+const mongoose = require('mongoose');
 
 const connectDB = require('./config/database');
-const { passport } = require('./services/authService');
-const errorHandler = require('./middleware/errorHandler');
-const getCorsOrigins = require('./utils/corsOrigins');
-const parseTrustProxy = require('./utils/trustProxy');
+const createApp = require('./app');
 
-const app = express();
+const app = createApp();
 const PORT = process.env.PORT || 3001;
 
-const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
-if (trustProxy) app.set('trust proxy', trustProxy);
-
-app.use((req, res, next) => {
-  const requestId = randomUUID();
-  res.locals.requestId = requestId;
-  res.setHeader('X-Request-Id', requestId);
-  next();
-});
-
-app.use(helmet());
-app.use(cors({
-  origin: getCorsOrigins(),
-  methods: ['GET', 'POST', 'PUT', 'DELETE'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-ExamTopics-Session'],
-  exposedHeaders: ['X-Request-Id'],
-  credentials: true
-}));
-// Initialize passport
-app.use(passport.initialize());
-
-// Domain Routes
-const authRoutes = require('./routes/authRoutes');
-const progressRoutes = require('./routes/progressRoutes');
-const reportRoutes = require('./routes/reportRoutes');
-const examRoutes = require('./routes/examRoutes');
-const healthRoutes = require('./routes/healthRoutes');
-
-app.use('/auth', authRoutes);
-app.use('/progress', progressRoutes);
-app.use('/report', reportRoutes);
-app.use('/api', examRoutes);
-app.use('/health', healthRoutes);
-
-// 404 handler
-app.use( (req, res) => {
-  res.status(404).json({
-    success: false,
-    error: 'Endpoint not found'
-  });
-});
-
-app.use(errorHandler);
-
 if (require.main === module) {
-  connectDB();
+  // The long-running server keeps its previous behaviour: it exits when MongoDB
+  // is unreachable at startup so the platform restarts it.
+  connectDB().catch(() => process.exit(1));
+  process.on('SIGINT', async () => {
+    await mongoose.connection.close();
+    console.log('MongoDB connection closed through app termination');
+    process.exit(0);
+  });
   app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
     console.log(`Health check: http://localhost:${PORT}/health`);

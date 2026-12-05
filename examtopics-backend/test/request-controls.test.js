@@ -13,6 +13,7 @@ const { generateToken } = require('../services/authService');
 const Sheets = require('../services/sheetsService');
 const AuthSession = require('../models/AuthSession');
 const app = require('../index');
+const { mockRateLimitCounters } = require('./support/memoryCounters');
 
 const user = { _id: 'local-user', email: 'verified@example.test', name: 'Verified' };
 function fixtureBearer(t) {
@@ -52,6 +53,7 @@ function request({ url, body, token, ip = '192.0.2.10', forwarded = '192.0.2.20'
 }
 
 test('report parser rejects oversized and malformed input without reflecting it', async (t) => {
+  mockRateLimitCounters(t);
   t.mock.method(Sheets, 'appendRow', () => assert.fail('Invalid report should not reach Google Sheets'));
   const errors = [];
   t.mock.method(console, 'error', (...args) => errors.push(args));
@@ -75,6 +77,7 @@ test('authentication runs before exam import parsing and large limits apply only
 });
 
 test('report identity and link come from authenticated claims and server configuration', async (t) => {
+  mockRateLimitCounters(t);
   const rows = [];
   t.mock.method(Sheets, 'appendRow', (row) => rows.push(row));
   const url = '/report';
@@ -85,8 +88,10 @@ test('report identity and link come from authenticated claims and server configu
   assert.equal(rows[1].url, 'https://stage.example.test/exam/saa-c03?topicNumber=1&questionNumber=2');
 });
 
-test('report attempts are capped by socket client and by process', async (t) => {
-  const now = Date.now() + 60_000;
+test('report attempts are capped by socket client and in total', async (t) => {
+  mockRateLimitCounters(t);
+  // Windows are fixed (aligned to the minute) so every instance agrees on them.
+  const now = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
   let elapsed = 0;
   t.mock.method(Date, 'now', () => now + elapsed);
   t.mock.method(Sheets, 'appendRow', async () => {});

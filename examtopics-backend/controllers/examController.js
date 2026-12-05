@@ -1,58 +1,7 @@
 const examService = require('../services/examService');
+const { validateCreatePayload, validateUpdatePayload } = require('../utils/examPayload');
 
-/**
- * Normalize `questions` from request body.
- * Supports array or JSON string; rejects invalid shapes early for large payloads.
- */
-function parseQuestionsPayload(questions) {
-  if (questions === undefined || questions === null) {
-    return { questions: null };
-  }
-
-  let parsed = questions;
-  if (typeof questions === 'string') {
-    try {
-      parsed = JSON.parse(questions);
-    } catch (e) {
-      return { error: 'Invalid JSON format in questions array' };
-    }
-  }
-
-  if (!Array.isArray(parsed)) {
-    return { error: 'Questions must be an array' };
-  }
-
-  return { questions: parsed };
-}
-
-const EXAM_FIELDS = [
-  'code',
-  'name',
-  'slug',
-  'file',
-  'description',
-  'category',
-  'difficulty',
-  'estimatedTime',
-  'tags',
-  'isPublished',
-];
-
-function pickExamFields(body, { allowCode = false } = {}) {
-  return EXAM_FIELDS.reduce((result, field) => {
-    if ((allowCode || field !== 'code') && Object.prototype.hasOwnProperty.call(body, field)) {
-      result[field] = body[field];
-    }
-    return result;
-  }, {});
-}
-
-const EXAM_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-
-function hasInvalidPublishValue(body) {
-  return Object.prototype.hasOwnProperty.call(body, 'isPublished') &&
-    typeof body.isPublished !== 'boolean';
-}
+const exportFilename = (code) => `${String(code).replace(/[^a-z0-9._-]/gi, '_')}.json`;
 
 class ExamController {
   async getAllExams(req, res, next) {
@@ -107,10 +56,52 @@ class ExamController {
         return res.status(403).json({ success: false, error: 'Forbidden' });
       }
 
-      const filename = `${String(req.params.code).replace(/[^a-z0-9._-]/gi, '_')}.json`;
+      const filename = exportFilename(req.params.code);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
       res.send(JSON.stringify(result, null, 2));
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async createExportSnapshot(req, res, next) {
+    try {
+      const result = await examService.createExportSnapshot(req.params.code, req.user?.userId);
+      if (result.error === 'ExamNotFound') return res.status(404).json({ success: false, error: 'Exam not found' });
+      if (result.error === 'Forbidden') return res.status(403).json({ success: false, error: 'Forbidden' });
+      if (result.error === 'SnapshotChanged') {
+        return res.status(409).json({ success: false, error: 'Exam changed during export. Start the export again.' });
+      }
+      res.status(201).json({
+        success: true,
+        snapshot: result.snapshot,
+        total: result.total,
+        filename: exportFilename(req.params.code),
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async getExportPart(req, res, next) {
+    try {
+      const result = await examService.getExportPart(
+        req.params.code,
+        req.params.snapshot,
+        req.query.start,
+        req.user?.userId
+      );
+      if (result.error === 'InvalidSnapshot') return res.status(400).json({ success: false, error: 'Invalid export part' });
+      if (result.error === 'ExamNotFound') return res.status(404).json({ success: false, error: 'Exam not found' });
+      if (result.error === 'Forbidden') return res.status(403).json({ success: false, error: 'Forbidden' });
+      if (result.error === 'SnapshotChanged') {
+        return res.status(409).json({ success: false, error: 'Exam changed during export. Start the export again.' });
+      }
+      if (result.error === 'PartTooLarge') {
+        return res.status(422).json({ success: false, error: 'A question is too large to export' });
+      }
+      res.json({ success: true, ...result });
     } catch (error) {
       next(error);
     }
@@ -141,29 +132,15 @@ class ExamController {
 
   async createExam(req, res, next) {
     try {
-      // Expecting metadata in `req.body` and questions under `req.body.questions` 
+      // Expecting metadata in `req.body` and questions under `req.body.questions`
       // where `questions` is an array of question JSON objects
-      const { questions } = req.body;
-      const parsed = parseQuestionsPayload(questions);
-      if (parsed.error) {
-        return res.status(400).json({ success: false, error: parsed.error });
-      }
-
-      if (hasInvalidPublishValue(req.body)) {
-        return res.status(400).json({ success: false, error: 'isPublished must be a boolean' });
-      }
-
-      const examData = pickExamFields(req.body, { allowCode: true });
-      // SEC-026: the code is used in MongoDB filters and URL paths, so it must be a plain bounded slug.
-      if (examData.code !== undefined && (typeof examData.code !== 'string' || !EXAM_CODE_PATTERN.test(examData.code))) {
-        return res.status(400).json({ success: false, error: 'code must be 1-128 letters, digits, dots, underscores or hyphens, starting with a letter or digit' });
-      }
-      if (!examData.name || !examData.description) {
-        return res.status(400).json({ success: false, error: 'Name and description are required' });
+      const payload = validateCreatePayload(req.body);
+      if (payload.error) {
+        return res.status(400).json({ success: false, error: payload.error });
       }
 
       const userId = req.user ? req.user.userId : null;
-      const exam = await examService.createExamWithQuestions(examData, parsed.questions, userId);
+      const exam = await examService.createExamWithQuestions(payload.examData, payload.questions, userId);
       res.status(201).json({ success: true, exam });
     } catch (error) {
       if (error.code === 'DUPLICATE_EXAM_CODE' || (error.code === 11000 && error.keyPattern && error.keyPattern.code)) {
@@ -175,22 +152,15 @@ class ExamController {
 
   async updateExam(req, res, next) {
     try {
-      if (hasInvalidPublishValue(req.body)) {
-        return res.status(400).json({ success: false, error: 'isPublished must be a boolean' });
-      }
-
-      // Destructure questions out so updateData stays small; large arrays stay referenced once
-      const { questions } = req.body;
-      const updateData = pickExamFields(req.body);
-      const parsed = parseQuestionsPayload(questions);
-      if (parsed.error) {
-        return res.status(400).json({ success: false, error: parsed.error });
+      const payload = validateUpdatePayload(req.body);
+      if (payload.error) {
+        return res.status(400).json({ success: false, error: payload.error });
       }
 
       const result = await examService.updateExamWithQuestions(
         req.params.code,
-        updateData,
-        parsed.questions,
+        payload.updateData,
+        payload.questions,
         req.user?.userId
       );
       if (result?.error === 'ExamNotFound') {

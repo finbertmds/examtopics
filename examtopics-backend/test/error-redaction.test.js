@@ -14,6 +14,7 @@ const { generateToken } = require('../services/authService');
 const AuthSession = require('../models/AuthSession');
 const Progress = require('../models/Progress');
 const Sheets = require('../services/sheetsService');
+const { mockRateLimitCounters } = require('./support/memoryCounters');
 
 const privateDetail = 'synthetic-private-driver-detail';
 
@@ -72,6 +73,7 @@ test('progress failures emit only a fixed message and a server-generated request
 });
 
 test('a Sheets error is correlated without leaking the exception or report text', async (t) => {
+  mockRateLimitCounters(t);
   const logs = captureErrors(t);
   t.mock.method(Sheets, 'appendRow', async () => { throw new Error(privateDetail); });
   const body = JSON.stringify({

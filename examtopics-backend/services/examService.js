@@ -1,6 +1,7 @@
 const Exam = require('../models/Exam');
 const Question = require('../models/Question');
 const User = require('../models/User');
+const questionCache = require('./questionCache');
 
 const LARGE_QUESTION_THRESHOLD = 1000;
 const SMALL_BATCH_SIZE = 100;
@@ -9,6 +10,12 @@ const LARGE_BATCH_SIZE = 500;
 const MAX_QUESTION_PAGE = 1000;
 const MAX_QUESTIONS_PER_PAGE = 100;
 const QUESTION_QUERY_TIMEOUT_MS = 3000;
+
+// Chunked export: each part stays well below the 6 MB Lambda response limit,
+// including the JSON envelope and pretty-printing on the client.
+const EXPORT_PART_MAX_QUESTIONS = 500;
+const EXPORT_PART_MAX_BYTES = 4 * 1024 * 1024;
+const EXPORT_SNAPSHOT_PATTERN = /^([0-9a-f]{24})\.(0|[1-9]\d{0,15})$/;
 
 function boundedPageNumber(value, maximum) {
   const number = typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : value;
@@ -105,6 +112,24 @@ const insertQuestionsInBatches = async (exam, questionsArray, session) => {
   return insertedCount;
 };
 
+const toExportQuestion = (question) => ({
+  topic_number: question.topic_number || 1,
+  question_number: question.question_number,
+  title: question.title || '',
+  answers: question.answers || {},
+  suggested_answer: question.suggested_answer || '',
+  answer: question.answer || '',
+  link: question.link || '',
+  multiple_choice: !!question.multiple_choice,
+  question_text: question.question_text || '',
+  answer_images: question.answer_images || [],
+  question_images: question.question_images || [],
+});
+
+const toPlainQuestion = (question) => (typeof question?.toJSON === 'function' ? question.toJSON() : question);
+
+const isOwner = (exam, userId) => !!userId && exam.createdBy?.toString() === userId.toString();
+
 const lockExamForQuestionMutation = async (filter, session) => {
   // A real write takes the same document lock as ownership transfer.
   const result = await Exam.updateOne(filter, { $inc: { questionMutationVersion: 1 } }, {
@@ -166,24 +191,70 @@ class ExamService {
   async exportExamQuestions(code, userId) {
     const exam = await Exam.findOne({ code });
     if (!exam) return { error: 'ExamNotFound' };
-    if (!userId || exam.createdBy?.toString() !== userId.toString()) {
+    if (!isOwner(exam, userId)) {
       return { error: 'Forbidden' };
     }
 
     const questions = await Question.find({ examId: exam._id }).sort({ topic_number: 1, question_number: 1 });
-    return questions.map((question) => ({
-      topic_number: question.topic_number || 1,
-      question_number: question.question_number,
-      title: question.title || '',
-      answers: question.answers || {},
-      suggested_answer: question.suggested_answer || '',
-      answer: question.answer || '',
-      link: question.link || '',
-      multiple_choice: !!question.multiple_choice,
-      question_text: question.question_text || '',
-      answer_images: question.answer_images || [],
-      question_images: question.question_images || [],
-    }));
+    return questions.map(toExportQuestion);
+  }
+
+  // Starts a chunked export: names one consistent snapshot (exam ObjectId and
+  // question version). Nothing is stored; every part re-checks owner and version.
+  async createExportSnapshot(code, userId) {
+    const exam = await Exam.findOne({ code }, '+questionMutationVersion');
+    if (!exam) return { error: 'ExamNotFound' };
+    if (!isOwner(exam, userId)) return { error: 'Forbidden' };
+    const version = exam.questionMutationVersion ?? 0;
+    const total = await Question.countDocuments({ examId: exam._id });
+    const confirmed = await Exam.findOne({ _id: exam._id, createdBy: exam.createdBy }, '+questionMutationVersion');
+    if (!confirmed || (confirmed.questionMutationVersion ?? 0) !== version) return { error: 'SnapshotChanged' };
+    return { snapshot: `${exam._id}.${version}`, total };
+  }
+
+  async getExportPart(code, snapshot, requestedStart, userId) {
+    const match = typeof snapshot === 'string' ? EXPORT_SNAPSHOT_PATTERN.exec(snapshot) : null;
+    const start = requestedStart === undefined ? 0 :
+      (typeof requestedStart === 'string' && /^(0|[1-9]\d{0,6})$/.test(requestedStart) ? Number(requestedStart) : NaN);
+    if (!match || !Number.isSafeInteger(start)) return { error: 'InvalidSnapshot' };
+    const [, examId, versionText] = match;
+    const version = Number(versionText);
+
+    const readExam = () => Exam.findOne({ code }, '+questionMutationVersion');
+    const exam = await readExam();
+    if (!exam) return { error: 'ExamNotFound' };
+    if (!isOwner(exam, userId)) return { error: 'Forbidden' };
+    // A deleted and recreated exam has a new ObjectId; any question write a new version.
+    if (exam._id.toString() !== examId || (exam.questionMutationVersion ?? 0) !== version) {
+      return { error: 'SnapshotChanged' };
+    }
+
+    const questions = await Question.find({ examId: exam._id })
+      .sort({ topic_number: 1, question_number: 1 })
+      .skip(start)
+      .limit(EXPORT_PART_MAX_QUESTIONS);
+
+    const confirmed = await readExam();
+    if (!confirmed || !isOwner(confirmed, userId) || confirmed._id.toString() !== examId ||
+        (confirmed.questionMutationVersion ?? 0) !== version) {
+      return { error: 'SnapshotChanged' };
+    }
+
+    const part = [];
+    let bytes = 2;
+    for (const question of questions) {
+      const item = toExportQuestion(question);
+      // Pretty-printed size with 2-space indentation is bounded by about twice the compact size.
+      const itemBytes = Buffer.byteLength(JSON.stringify(item)) * 2 + 2;
+      if (bytes + itemBytes > EXPORT_PART_MAX_BYTES) {
+        if (part.length === 0) return { error: 'PartTooLarge' };
+        break;
+      }
+      part.push(item);
+      bytes += itemBytes;
+    }
+    const done = questions.length < EXPORT_PART_MAX_QUESTIONS && part.length === questions.length;
+    return { questions: part, start, nextStart: done ? null : start + part.length };
   }
 
   async getTags(userId) {
@@ -191,7 +262,9 @@ class ExamService {
     return tags.filter(Boolean);
   }
 
-  async createExamWithQuestions(examData, questionsArray, userId) {
+  // `finalize(session, exam)` runs inside the same transaction as the domain write
+  // (bulk import jobs record completion there), and forces a transaction.
+  async createExamWithQuestions(examData, questionsArray, userId, { finalize } = {}) {
     // Determine question count
     const questionCount = questionsArray?.length || 0;
     
@@ -223,13 +296,14 @@ class ExamService {
           await exam.save({ session });
         }
       }
+      if (finalize) await finalize(session, exam);
       return exam;
     };
 
-    return questionCount > 0 ? Exam.db.transaction(create) : create();
+    return questionCount > 0 || finalize ? Exam.db.transaction(create) : create();
   }
 
-  async updateExamWithQuestions(code, updateData, questionsArray, userId) {
+  async updateExamWithQuestions(code, updateData, questionsArray, userId, { finalize } = {}) {
     const existingExam = await Exam.findOne({ code });
     if (!existingExam) return { error: 'ExamNotFound' };
     if (!userId || existingExam.createdBy?.toString() !== userId.toString()) {
@@ -254,10 +328,12 @@ class ExamService {
         session,
       });
       if (hasQuestions && !exam) throw new Error('Could not update the locked exam');
-      return exam || { error: 'Forbidden' };
+      if (!exam) return { error: 'Forbidden' };
+      if (finalize) await finalize(session, exam);
+      return exam;
     };
 
-    return hasQuestions ? Exam.db.transaction(update) : update();
+    return hasQuestions || finalize ? Exam.db.transaction(update) : update();
   }
 
   async deleteExam(code, userId) {
@@ -285,6 +361,23 @@ class ExamService {
     );
     if (!exam) return null;
 
+    const version = exam.questionMutationVersion ?? 0;
+    const pagination = (total) => ({
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+      revision: `${exam._id}:${version}`,
+    });
+    // The exam read above applied the caller's visibility filter and returned the
+    // committed version, so an entry for the same ObjectId, version and page is
+    // exactly what MongoDB would return now.
+    const cacheKey = `${exam._id}:${version}:${page}:${limit}`;
+    const cached = questionCache.get(cacheKey);
+    if (cached) {
+      return { count: cached.data.length, data: cached.data, pagination: pagination(cached.total) };
+    }
+
     const questionFilter = { examId: exam._id };
     const queryOptions = { maxTimeMS: QUESTION_QUERY_TIMEOUT_MS };
     const query = Question.find(questionFilter, null, queryOptions)
@@ -293,7 +386,6 @@ class ExamService {
     if (page > 1) query.skip((page - 1) * limit);
 
     const [questions, total] = await Promise.all([query, Question.countDocuments(questionFilter, queryOptions)]);
-    const version = exam.questionMutationVersion ?? 0;
     const confirmedExam = await Exam.findOne(
       { _id: exam._id, ...getReadableExamFilter(userId) },
       '+questionMutationVersion',
@@ -302,16 +394,13 @@ class ExamService {
     if (!confirmedExam || (confirmedExam.questionMutationVersion ?? 0) !== version) {
       throw Object.assign(new Error('Exam changed during question loading. Reload the exam.'), { status: 409, code: 'QUESTION_PAGE_CHANGED' });
     }
+    // Only a page confirmed against an unchanged version is cached under that version.
+    const data = questions.map(toPlainQuestion);
+    questionCache.set(cacheKey, { data, total });
     return {
-      count: questions.length,
-      data: questions,
-      pagination: {
-        total,
-        page,
-        limit,
-        totalPages: Math.ceil(total / limit),
-        revision: `${exam._id}:${version}`,
-      }
+      count: data.length,
+      data,
+      pagination: pagination(total),
     };
   }
 

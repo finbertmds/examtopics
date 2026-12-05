@@ -3,6 +3,7 @@
 
 import { Exam, Question } from '../types';
 import { apiRequest } from '../utils/apiClient';
+import { downloadExamInParts, importIfLarge } from './examTransfer';
 
 // Every exam call goes through the shared transport in apiClient (ARCH-002).
 const request = (path: string, token?: string | null, init: RequestInit = {}) =>
@@ -94,11 +95,8 @@ export const examApi = {
     return questions.map(question => ({ ...question, topic_number: question.topic_number || 1 }));
   },
 
-  downloadExam: async (examCode: string, token: string): Promise<Blob> => {
-    const response = await request(`/exams/${examCode}/export`, token);
-    if (!response.ok) throw await getApiError(response, 'Failed to download exam');
-    return response.blob();
-  },
+  // Read in parts so exports of any size stay within serverless response limits.
+  downloadExam: (examCode: string, token: string): Promise<Blob> => downloadExamInParts(examCode, token),
 
   transferExamOwnership: async (examCode: string, email: string, token: string): Promise<void> => {
     const response = await jsonRequest(`/exams/${encodeURIComponent(examCode)}/owner`, 'PUT', { email }, token);
@@ -119,12 +117,17 @@ export const examApi = {
     return data.question;
   },
 
+  // Large bodies go through a bulk import job; the result has the same shape.
   createExam: async (examData: any, token: string): Promise<any> => {
+    const job = await importIfLarge('create', JSON.stringify(examData), token);
+    if (job?.result) return { success: true, exam: await examApi.getExam(job.result.examCode, token) };
     const response = await jsonRequest('/exams', 'POST', examData, token);
     return readMutationResult(response, 'Failed to create exam');
   },
 
   updateExam: async (code: string, examData: any, token: string): Promise<Exam> => {
+    const job = await importIfLarge('update', JSON.stringify(examData), token, code);
+    if (job?.result) return examApi.getExam(job.result.examCode, token);
     const response = await jsonRequest(`/exams/${code}`, 'PUT', examData, token);
     const data = await readMutationResult(response, 'Failed to update exam');
     return data.exam;
