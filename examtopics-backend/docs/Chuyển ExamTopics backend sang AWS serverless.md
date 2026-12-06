@@ -1,8 +1,10 @@
-Chuyển đầy đủ examtopics-backend từ Docker sang API Gateway và Lambda tại Tokyo, giữ MongoDB Atlas M0 và các bảo đảm đăng nhập, phân quyền, transaction. Mục tiêu tải ban đầu dưới 100.000 request/tháng; nội dung phải mới ở request đọc sau khi ghi thành công.
+> Cập nhật 2026-12-06: Google Sheets đã bị gỡ; report (`POST /report`, cần đăng nhập) lưu trong MongoDB nên không cần limiter dùng chung hay Sheets append. `/health/readiness` chỉ ping MongoDB.
+
+Chuyển đầy đủ examtopics-backend từ Docker sang API Gateway và Lambda tại Sydney (ap-southeast-2, cùng stack staging hiện có; cập nhật 2026-12-06 — trước đó dự kiến Tokyo), giữ MongoDB Atlas M0 và các bảo đảm đăng nhập, phân quyền, transaction. Mục tiêu tải ban đầu dưới 100.000 request/tháng; nội dung phải mới ở request đọc sau khi ghi thành công.
 
 # Phạm vi và quyết định
 
-- Giữ Atlas M0 trên AWS Tokyo ap-northeast-1. Người dùng cung cấp tier/region; chưa kiểm tra live account.
+- Giữ Atlas M0 trên AWS Tokyo ap-northeast-1 trong giai đoạn đầu; Lambda ở Sydney gọi khác region (đo độ trễ). Database có thể chuyển sang Sydney sau để đồng bộ. Người dùng cung cấp tier/region; chưa kiểm tra live account.
 
 - Giữ public access 0.0.0.0/0 hiện có theo xác nhận và ảnh của người dùng. Lambda kết nối trực tiếp, không gắn customer VPC; không thêm NAT Gateway, NAT instance, EC2 hay EIP cho backend mới.
 
@@ -18,7 +20,7 @@ Chuyển đầy đủ examtopics-backend từ Docker sang API Gateway và Lambda
 
 ```mermaid
 flowchart LR
-    F[Frontend] --> A[HTTP API Tokyo]
+    F[Frontend] --> A[HTTP API Sydney]
     A --> L[Lambda API - Express adapter]
     L --> M[Atlas M0 Tokyo]
     L --> S[S3 private - bulk files]
@@ -119,7 +121,7 @@ Ví dụ tính bằng Decimal: 100.000 request/tháng, Lambda 512 MB, thời gia
 | HTTP API requests | 0.1000 |
 | Tổng ba thành phần | 0.5367 |
 
-Đây là mô hình tham chiếu, chưa phải báo giá Tokyo. Chưa xác minh được region-specific catalog qua công cụ hiện có; thay đơn giá Tokyo và duration đo được trước approval. Không bao gồm bulk jobs, logs, secrets, S3/SQS, transfer, CI, thuế hoặc các tài nguyên đang chạy. [AWS Lambda pricing](https://aws.amazon.com/lambda/pricing/), [API Gateway pricing](https://aws.amazon.com/api-gateway/pricing/).
+Đây là mô hình tham chiếu, chưa phải báo giá Sydney. Chưa xác minh được region-specific catalog qua công cụ hiện có; thay đơn giá Sydney và duration đo được trước approval. Không bao gồm bulk jobs, logs, secrets, S3/SQS, transfer, CI, thuế hoặc các tài nguyên đang chạy. [AWS Lambda pricing](https://aws.amazon.com/lambda/pricing/), [API Gateway pricing](https://aws.amazon.com/api-gateway/pricing/).
 
 Response trung bình 50 KB ở 100.000 requests tạo 5 GB response/tháng; 50 KB là giả định cần đo, không phải hiện trạng. Bulk file và query history có thể làm lượng truyền lớn hơn nhiều. Mỗi chi phí bổ sung phải có usage assumption và đơn giá region; không lấy tổng $0.5367 làm tổng hóa đơn.
 
@@ -135,7 +137,7 @@ Mục tiêu thiết kế là dành allowance tối đa $5/tháng cho backend m�
 | 2. Lambda API chạy local | Adapter ZIP, app/init DB tách biệt, secret/config và pool/concurrency thiết kế | Event fixtures HTTP v2; cookies/query/CORS/Origin/auth/404/parser tests |
 | 3. Cache và state khi scale | Question cache theo revision; report shared limiter; kiểm soát duplicate/concurrent writes | Hai environments giả lập; mutation races, revoke/delete/recreate và retry tests |
 | 4. Bulk import/export | S3/job/worker contracts và frontend phối hợp, giữ file schema | 25 MB, checksum/overwrite, duplicate delivery, crash-window, rollback và export round-trip |
-| 5. Staging Tokyo | IaC riêng, immutable releases, Atlas staging riêng; Render không đổi | Offline fmt/validate/mock tests trước; sau approval mới test network/OAuth/Sheets, cold/warm latency, load và gate M0 thực tế |
+| 5. Staging Sydney | Gộp vào stack staging, bỏ API EC2, immutable releases, Atlas staging riêng; Render không đổi | Offline fmt/validate/mock tests trước; sau approval mới test network/OAuth/Sheets, cold/warm latency, load và gate M0 thực tế |
 | 6. Cutover có kiểm soát | Bằng chứng parity đủ API, kế hoạch session/cookie/origin, ngưỡng rollback và cost | Security/QA review, người dùng nghiệm thu; từng deploy/config/DNS/traffic change được phê duyệt riêng |
 | 7. Theo dõi và thu hồi tài nguyên cũ | So sánh errors/latency/cost và cleanup staging thừa | Chỉ cleanup sau nghiệm thu, qua operation approval riêng; rollback cũng cần approval riêng |
 

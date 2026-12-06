@@ -13,8 +13,6 @@ const app = require('../index');
 const { generateToken } = require('../services/authService');
 const AuthSession = require('../models/AuthSession');
 const Progress = require('../models/Progress');
-const Sheets = require('../services/sheetsService');
-const { mockRateLimitCounters } = require('./support/memoryCounters');
 
 const privateDetail = 'synthetic-private-driver-detail';
 
@@ -70,17 +68,4 @@ test('progress failures emit only a fixed message and a server-generated request
   const result = await request({ url: '/progress/load/fixture-exam', token: generateToken(user, session) });
   assertRedacted(result, logs, 'progress.load_failed');
   assert.equal(result.body.error, 'Failed to load progress');
-});
-
-test('a Sheets error is correlated without leaking the exception or report text', async (t) => {
-  mockRateLimitCounters(t);
-  const logs = captureErrors(t);
-  t.mock.method(Sheets, 'appendRow', async () => { throw new Error(privateDetail); });
-  const body = JSON.stringify({
-    examId: 'fixture-exam', topicNumber: 1, questionNumber: 2, reason: 'Other', comment: 'private-report-text',
-  });
-
-  const result = await request({ url: '/report', method: 'POST', body });
-  assertRedacted(result, logs, 'report.write_failed');
-  assert.doesNotMatch(inspect(logs), /private-report-text/);
 });

@@ -1,7 +1,7 @@
 // examApi.ts
 // Handles API calls to the new Express/MongoDB backend
 
-import { Exam, Question } from '../types';
+import { Exam, ExamReport, ExamReportPage, ExamReportStatus, Question } from '../types';
 import { apiRequest } from '../utils/apiClient';
 import { downloadExamInParts, importIfLarge } from './examTransfer';
 
@@ -136,5 +136,29 @@ export const examApi = {
   deleteExam: async (code: string, token: string): Promise<void> => {
     const response = await request(`/exams/${code}`, token, { method: 'DELETE' });
     await readMutationResult(response, 'Failed to delete exam');
+  },
+
+  // Total open reports across the caller's own exams.
+  getOpenReportCount: async (token: string): Promise<number> => {
+    const response = await request('/exams/me/report-summary', token);
+    if (!response.ok) throw await getApiError(response, 'Failed to load reports');
+    const data = await response.json();
+    return Number.isSafeInteger(data.openReportCount) && data.openReportCount > 0 ? data.openReportCount : 0;
+  },
+
+  // Question reports for an exam the caller owns.
+  getExamReports: async (code: string, status: ExamReportStatus, page: number, token: string): Promise<ExamReportPage> => {
+    const params = new URLSearchParams({ status, page: String(page), limit: '50' });
+    const response = await request(`/exams/${encodeURIComponent(code)}/reports?${params}`, token);
+    if (!response.ok) throw await getApiError(response, 'Failed to load reports');
+    const data = await response.json();
+    return { reports: data.reports || [], pagination: data.pagination };
+  },
+
+  resolveReport: async (code: string, reportId: string, token: string): Promise<ExamReport> => {
+    const response = await jsonRequest(`/exams/${encodeURIComponent(code)}/reports/${encodeURIComponent(reportId)}`, 'PUT',
+      { status: 'resolved' }, token);
+    const data = await readMutationResult(response, 'Failed to update report');
+    return data.report;
   }
 };

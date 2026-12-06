@@ -3,8 +3,10 @@ mock_provider "aws" {}
 variables {
   staging_account_id       = "123456789012"
   staging_domain           = "staging.example.com"
-  api_ami_id               = "ami-0123456789abcdef0"
   frontend_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+  api_certificate_arn      = "arn:aws:acm:ap-southeast-2:123456789012:certificate/66666666-7777-8888-9999-000000000000"
+  lambda_package_path      = "build/fixture.zip"
+  lambda_package_sha256    = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
 }
 
 run "staging_defaults" {
@@ -33,22 +35,11 @@ run "staging_defaults" {
 
   assert {
     condition = (
-      aws_instance.api.metadata_options[0].http_tokens == "required" &&
-      aws_instance.api.metadata_options[0].http_put_response_hop_limit == 1 &&
-      aws_instance.api.root_block_device[0].encrypted &&
-      aws_instance.api.credit_specification[0].cpu_credits == "standard"
-    )
-    error_message = "The API must enforce IMDSv2, encrypted EBS and standard burst CPU credits."
-  }
-
-  assert {
-    condition = (
       output.frontend_url == "https://staging.example.com" &&
       output.api_url == "https://staging.api.example.com" &&
-      toset(keys(aws_vpc_security_group_ingress_rule.api_web)) == toset(["80", "443"]) &&
       length(aws_budgets_budget.staging) == 0
     )
-    error_message = "Staging must use the configured staging hosts, expose web ports only and leave budget creation opt-in."
+    error_message = "Staging must use the configured staging hosts and leave budget creation opt-in."
   }
 
   assert {
@@ -58,12 +49,12 @@ run "staging_defaults" {
         if item.header == "Content-Security-Policy-Report-Only" &&
         item.override &&
         strcontains(item.value, "default-src 'self'") &&
-        strcontains(item.value, "connect-src 'self' https://staging.api.example.com")
+        strcontains(item.value, "connect-src 'self' https://staging.api.example.com https://examtopics-staging-bulk-123456789012.s3.ap-southeast-2.amazonaws.com")
       ]) == 1 &&
       aws_cloudfront_response_headers_policy.frontend.security_headers_config[0].frame_options[0].frame_option == "DENY" &&
       !aws_cloudfront_response_headers_policy.frontend.security_headers_config[0].strict_transport_security[0].include_subdomains
     )
-    error_message = "The frontend headers policy must send a Report-Only CSP that allows the staging API, deny framing and keep HSTS off subdomains."
+    error_message = "The frontend headers policy must send a Report-Only CSP that allows the staging API and bulk uploads, deny framing and keep HSTS off subdomains."
   }
 
   assert {
@@ -74,14 +65,6 @@ run "staging_defaults" {
       ] : policy_id == aws_cloudfront_response_headers_policy.frontend.id && policy_id != "67f7725c-6f97-4210-82d7-5512b31e9d03"
     ])
     error_message = "Both frontend cache behaviours must use the custom response headers policy, not the managed one."
-  }
-
-  assert {
-    condition = (
-      aws_ecr_repository.api.image_tag_mutability == "IMMUTABLE" &&
-      aws_ecr_repository.api.image_scanning_configuration[0].scan_on_push
-    )
-    error_message = "The release repository must keep immutable tags and scan images on push."
   }
 }
 

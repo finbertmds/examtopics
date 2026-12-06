@@ -5,7 +5,9 @@ const { ACCESS_TOKEN_SECONDS } = require('../config/auth');
 const User = require('../models/User');
 const getAuthSecret = require('../utils/authSecrets');
 const createOAuthStateStore = require('../utils/oauthStateStore');
-require('dotenv').config();
+// Lambda configuration comes only from the function environment and the
+// runtime secret, never from a bundled .env file.
+if (!process.env.AWS_LAMBDA_FUNCTION_NAME) require('dotenv').config();
 const sessions = require('./authSessionService');
 const isOAuthValue = require('../utils/isOAuthValue');
 

@@ -87,7 +87,8 @@ resource "aws_cloudfront_response_headers_policy" "frontend" {
         "script-src 'self'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: https:",
-        "connect-src 'self' https://${local.api_host}",
+        # The bulk bucket receives presigned POST uploads of large imports.
+        "connect-src 'self' https://${local.api_host} ${local.bulk_upload_origin}",
         "font-src 'self' data:",
         "object-src 'none'",
         "base-uri 'self'",

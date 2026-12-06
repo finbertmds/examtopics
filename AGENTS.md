@@ -41,7 +41,7 @@ Follow surrounding code: two-space indentation in JavaScript/TypeScript, four sp
 
 ## Testing Guidelines
 
-Frontend tests use Vitest, jsdom, and Testing Library, with colocated `*.test.ts`/`*.test.tsx` files. Backend tests use `node:test` in `test/*.test.js`; Go uses `*_test.go`; Python uses `unittest` in `batch/tests/test_*.py`. Add regression coverage for behavior changes. No coverage threshold is configured. Verify MongoDB, OAuth, and Sheets integrations in staging when affected, subject to the mandatory safety rules above.
+Frontend tests use Vitest, jsdom, and Testing Library, with colocated `*.test.ts`/`*.test.tsx` files. Backend tests use `node:test` in `test/*.test.js`; Go uses `*_test.go`; Python uses `unittest` in `batch/tests/test_*.py`. Add regression coverage for behavior changes. No coverage threshold is configured. Verify MongoDB and OAuth integrations in staging when affected, subject to the mandatory safety rules above.
 
 ## Commit & Pull Request Guidelines
 

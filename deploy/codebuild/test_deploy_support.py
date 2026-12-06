@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import traceback
 from datetime import datetime, timezone
+import unittest.mock
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('deploy_support', Path(__file__).with_name('deploy_support.py'))
@@ -36,50 +37,6 @@ class DeploymentTests(unittest.TestCase):
             self.assertIn('code=Unclassified', displayed)
             self.assertNotIn('sensitive-fixture', displayed)
 
-    def test_host_pulls_before_replacement_and_readiness_controls_success(self):
-        source = Path(__file__).with_name('replace-api.sh').read_text()
-        for fail_pull, ready, expected in [('1', '1', 1), ('0', '1', 0), ('0', '0', 1)]:
-            with self.subTest(fail_pull=fail_pull, ready=ready), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                (root / 'config').mkdir()
-                (root / 'config/api.env').write_text('TEST_FIXTURE=true\n')
-                binary = root / 'bin'
-                binary.mkdir()
-                mocks = {
-                    'docker': '''#!/bin/bash
-echo "$*" >> "$MOCK_LOG"
-case "$1" in
-  login) cat >/dev/null ;;
-  inspect)
-    if [[ "$3" == *State.Running* ]]; then echo true; else echo previous-digest; fi ;;
-  pull) [[ "$FAIL_PULL" == 0 ]] ;;
-  exec) [[ "$READY" == 1 ]] ;;
-esac
-''',
-                    'aws': '#!/bin/bash\necho mock-login-password\n',
-                    'flock': '#!/bin/bash\nexit 0\n',
-                    'sleep': '#!/bin/bash\nexit 0\n',
-                }
-                for name, content in mocks.items():
-                    script = binary / name
-                    script.write_text(content)
-                    script.chmod(0o700)
-                host_script = source.replace('/etc/examtopics', str(root / 'config')).replace(
-                    '/var/lock/examtopics-deploy.lock', str(root / 'lock'))
-                env = dict(deploy.os.environ, PATH=str(binary) + ':' + deploy.os.environ['PATH'],
-                           MOCK_LOG=str(root / 'calls'), FAIL_PULL=fail_pull, READY=ready,
-                           AWS_REGION='ap-southeast-1', API_IMAGE='registry/repo@sha256:fixture')
-                result = subprocess.run(['bash', '-c', host_script], env=env, capture_output=True)
-                self.assertEqual(result.returncode, expected, result.stderr.decode())
-                calls = (root / 'calls').read_text()
-                if fail_pull == '1':
-                    self.assertNotIn('stop examtopics-api', calls)
-                else:
-                    self.assertLess(calls.index('pull '), calls.index('stop examtopics-api'))
-                    self.assertIn('--cap-drop ALL --security-opt no-new-privileges:true', calls)
-                    self.assertIn('--network examtopics-staging', calls)
-                    self.assertNotIn('-p 3001', calls)
-
     def test_reverted_backend_after_partial_deploy_is_still_selected(self):
         # A successful -> B API published/frontend failed -> C restores API to A.
         touched = b'examtopics-backend/index.js\0examtopics-practice/src/App.tsx\0examtopics-backend/index.js\0'
@@ -105,7 +62,7 @@ esac
             (['examtopics-backend/package-lock.json'], (False, True)),
             (['examtopics-backend/index.js', 'examtopics-practice/src/App.tsx'], (True, True)),
             (['.nvmrc'], (True, True)),
-            (['deploy/codebuild/replace-api.sh'], (True, True)),
+            (['deploy/codebuild/package_backend.py'], (True, True)),
             (['deploy/codebuild/buildspec.yml'], (True, True)),
             (['docs/x.md', 'infra/terraform/staging/api.tf', 'batch/exam.json'], (False, False)),
         ]:
@@ -128,15 +85,6 @@ esac
             with self.subTest(key=key, value=value):
                 self.assertFalse(deploy.valid_plan(bad, '123456789012', now))
 
-    def test_reject_remote_shell_injection_before_aws(self):
-        env = dict(AWS_ACCOUNT_ID='123456789012', AWS_REGION='ap-southeast-1',
-                   ECR_REPOSITORY_URL='123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/examtopics-staging',
-                   API_IMAGE="bad'; touch /tmp/injected", API_INSTANCE_ID='i-0123456789abcdef0')
-        with patch.dict(deploy.os.environ, env), patch.object(deploy, 'aws') as aws:
-            with self.assertRaises(AssertionError):
-                deploy.deploy_backend()
-            aws.assert_not_called()
-
     def test_guard_rejects_paid_plan_before_cost_query(self):
         with patch.dict(deploy.os.environ, {'AWS_ACCOUNT_ID': '123456789012'}), \
                 patch.object(deploy, 'aws', side_effect=[{'Account': '123456789012'}, {
@@ -147,26 +95,170 @@ esac
                 deploy.guard()
             self.assertEqual(aws.call_count, 2)
 
-    def test_ssm_waits_for_readiness_and_fails_terminal_status(self):
-        repo = '123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/examtopics-staging'
-        env = dict(AWS_ACCOUNT_ID='123456789012', AWS_REGION='ap-southeast-1',
-                   ECR_REPOSITORY_URL=repo, API_IMAGE=repo + '@sha256:' + 'a' * 64,
-                   API_INSTANCE_ID='i-0123456789abcdef0')
-        for terminal in ['Success', 'Failed', 'TimedOut', 'Cancelled']:
-            results = [subprocess.CompletedProcess([], 1, '', 'InvocationDoesNotExist'),
-                       subprocess.CompletedProcess([], 0, 'InProgress\n', ''),
-                       subprocess.CompletedProcess([], 0, terminal + '\n', 'sensitive output')]
-            with self.subTest(terminal=terminal), patch.dict(deploy.os.environ, env), \
-                    patch.object(deploy, 'aws', return_value={'Command': {'CommandId': 'test-id'}}), \
-                    patch.object(deploy.time, 'sleep'), \
-                    patch.object(deploy.subprocess, 'run', side_effect=results), \
-                    patch('builtins.print') as output:
-                if terminal == 'Success':
-                    deploy.deploy_backend()
-                else:
-                    with self.assertRaisesRegex(RuntimeError, terminal):
-                        deploy.deploy_backend()
-                self.assertNotIn('sensitive output', str(output.call_args_list))
+    def lambda_env(self, **overrides):
+        return dict(AWS_REGION='ap-southeast-2', API_FUNCTION_NAME='examtopics-staging-api',
+                    WORKER_FUNCTION_NAME='examtopics-staging-bulk-worker',
+                    API_READINESS_URL='https://staging.api.example.com/health/readiness',
+                    REACT_APP_BACKEND_URL='https://staging.api.example.com', **overrides)
+
+    def fake_lambda(self, calls, published=('8', '5')):
+        versions = iter(published)
+
+        def aws(*args, env=None):
+            calls.append(args)
+            if args[1] == 'get-alias':
+                return {'FunctionVersion': '7' if 'api' in args[3].rsplit('-', 1)[-1] else '4'}
+            if args[1] == 'update-function-code':
+                return {'Version': next(versions)}
+            return {}
+        return aws
+
+    def package(self, directory):
+        path = Path(directory) / 'package.zip'
+        path.write_bytes(b'zip')
+        return str(path)
+
+    def test_lambda_release_publishes_then_moves_aliases_and_checks_readiness(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(deploy.os.environ, self.lambda_env()), \
+                patch.object(deploy, 'aws', side_effect=self.fake_lambda(calls)), \
+                patch.object(deploy.subprocess, 'run') as wait, \
+                patch.object(deploy, 'check_readiness') as ready:
+            package = self.package(directory)
+            self.assertEqual(deploy.deploy_lambda(package), {'api': '8', 'worker': '5'})
+        self.assertEqual([call[1] for call in calls],
+                         ['get-alias', 'update-function-code', 'update-alias'] * 2)
+        self.assertIn('--publish', calls[1])
+        self.assertIn(f'fileb://{package}', calls[1])
+        self.assertEqual(calls[2][-2:], ('--function-version', '8'))
+        self.assertIn('live', calls[2])
+        waiters = [call.args[0][3] for call in wait.call_args_list]
+        self.assertEqual(waiters, ['function-updated-v2', 'published-version-active'] * 2)
+        ready.assert_called_once_with('https://staging.api.example.com/health/readiness')
+
+    def test_failed_readiness_moves_both_aliases_back(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(deploy.os.environ, self.lambda_env()), \
+                patch.object(deploy, 'aws', side_effect=self.fake_lambda(calls)), \
+                patch.object(deploy.subprocess, 'run'), \
+                patch.object(deploy, 'check_readiness', side_effect=RuntimeError('API readiness check failed')):
+            with self.assertRaisesRegex(RuntimeError, 'readiness'):
+                deploy.deploy_lambda(self.package(directory))
+        rollbacks = [call for call in calls[6:] if call[1] == 'update-alias']
+        self.assertEqual([(call[3], call[-1]) for call in rollbacks],
+                         [('examtopics-staging-api', '7'), ('examtopics-staging-bulk-worker', '4')])
+
+    def test_failed_worker_update_rolls_back_only_the_api(self):
+        calls = []
+        fake = self.fake_lambda(calls)
+
+        def aws(*args, env=None):
+            if args[1] == 'update-function-code' and 'worker' in args[3]:
+                calls.append(args)
+                raise subprocess.CalledProcessError(254, ['aws'])
+            return fake(*args, env=env)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(deploy.os.environ, self.lambda_env()), \
+                patch.object(deploy, 'aws', side_effect=aws), patch.object(deploy.subprocess, 'run'), \
+                patch.object(deploy, 'check_readiness') as ready:
+            with self.assertRaises(subprocess.CalledProcessError):
+                deploy.deploy_lambda(self.package(directory))
+        ready.assert_not_called()
+        self.assertEqual(calls[-1][1:4], ('update-alias', '--function-name', 'examtopics-staging-api'))
+        self.assertEqual(calls[-1][-1], '7')
+
+    def test_lambda_release_rejects_unsafe_configuration_before_aws(self):
+        for overrides in [{'API_FUNCTION_NAME': 'bad name; rm'},
+                          {'WORKER_FUNCTION_NAME': 'arn:aws:lambda:x'},
+                          {'AWS_REGION': 'nowhere'},
+                          {'API_READINESS_URL': 'http://staging.api.example.com/health/readiness'},
+                          {'API_READINESS_URL': 'https://staging.api.example.com/health'},
+                          {'API_READINESS_URL': 'https://user@staging.api.example.com/health/readiness'},
+                          {'API_READINESS_URL': 'https://api.example.com/health/readiness',
+                           'REACT_APP_BACKEND_URL': 'https://api.example.com'},
+                          {'API_READINESS_URL': 'https://staging.other.example.com/health/readiness'}]:
+            with self.subTest(overrides=overrides), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(deploy.os.environ, self.lambda_env(**{})), \
+                    patch.dict(deploy.os.environ, overrides), patch.object(deploy, 'aws') as aws:
+                with self.assertRaises(AssertionError):
+                    deploy.deploy_lambda(self.package(directory))
+                aws.assert_not_called()
+
+    def test_readiness_retries_until_ok_and_fails_after_attempts(self):
+        class Response:
+            def __init__(self, status):
+                self.status = status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        from urllib.error import HTTPError
+        unavailable = HTTPError('https://x', 503, 'Service Unavailable', {}, None)
+        self.addCleanup(unavailable.close)
+        opener = unittest.mock.Mock()
+        opener.open.side_effect = [unavailable, OSError('reset'), Response(200)]
+        with patch('urllib.request.build_opener', return_value=opener), patch.object(deploy.time, 'sleep'):
+            deploy.check_readiness('https://staging.api.example.com/health/readiness')
+        self.assertEqual(opener.open.call_count, 3)
+        opener.open.side_effect = unavailable
+        with patch('urllib.request.build_opener', return_value=opener), patch.object(deploy.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'readiness'):
+                deploy.check_readiness('https://staging.api.example.com/health/readiness', attempts=3)
+
+    def test_readiness_does_not_follow_redirects(self):
+        from urllib.request import HTTPRedirectHandler
+        with patch('urllib.request.build_opener') as build, patch.object(deploy.time, 'sleep'):
+            build.return_value.open.side_effect = OSError('stop')
+            with self.assertRaises(RuntimeError):
+                deploy.check_readiness('https://staging.api.example.com/health/readiness', attempts=1)
+        handler = build.call_args.args[0]
+        self.assertTrue(issubclass(handler, HTTPRedirectHandler))
+        self.assertIsNone(handler().redirect_request(None, None, 302, 'Found', {}, 'https://elsewhere'))
+
+    def test_a_failed_rollback_still_rolls_back_the_rest_and_keeps_the_cause(self):
+        calls = []
+        fake = self.fake_lambda(calls)
+
+        def aws(*args, env=None):
+            # Forward moves succeed; the first rollback (API) fails.
+            if args[1] == 'update-alias' and args[-1] == '7':
+                calls.append(args)
+                raise subprocess.CalledProcessError(254, ['aws'])
+            return fake(*args, env=env)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(deploy.os.environ, self.lambda_env()), \
+                patch.object(deploy, 'aws', side_effect=aws), patch.object(deploy.subprocess, 'run'), \
+                patch.object(deploy, 'check_readiness', side_effect=RuntimeError('API readiness check failed')):
+            with self.assertRaisesRegex(RuntimeError, 'readiness') as caught:
+                deploy.deploy_lambda(self.package(directory))
+        self.assertTrue(any('examtopics-staging-api:live' in note for note in caught.exception.__notes__))
+        self.assertEqual(calls[-1][3], 'examtopics-staging-bulk-worker')
+        self.assertEqual(calls[-1][-1], '4')
+
+    def test_an_alias_move_that_errors_is_still_rolled_back(self):
+        calls = []
+        fake = self.fake_lambda(calls)
+
+        def aws(*args, env=None):
+            if args[1] == 'update-alias' and args[-1] == '8':
+                calls.append(args)
+                raise subprocess.CalledProcessError(255, ['aws'])  # e.g. read timeout after AWS applied it
+            return fake(*args, env=env)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(deploy.os.environ, self.lambda_env()), \
+                patch.object(deploy, 'aws', side_effect=aws), patch.object(deploy.subprocess, 'run'):
+            with self.assertRaises(subprocess.CalledProcessError):
+                deploy.deploy_lambda(self.package(directory))
+        self.assertEqual((calls[-1][1], calls[-1][3], calls[-1][-1]),
+                         ('update-alias', 'examtopics-staging-api', '7'))
 
 
 if __name__ == '__main__':

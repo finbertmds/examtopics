@@ -3,16 +3,20 @@ import { useAuth } from "../contexts/AuthContext";
 import { useLanguage } from "../contexts/LanguageContext";
 import HistoryModal from "./HistoryModal";
 import { useNavigate } from "react-router-dom";
+import { useOpenReportCount } from "../hooks/useOpenReportCount";
+import { ReportCountBadge } from "./ExamReportsModal";
 
 const UserMenu: React.FC<{ isExamManagementPage?: boolean }> = ({
   isExamManagementPage = false,
 }) => {
-  const { user, isAuthenticated, isLoading, notice, retryRestore, login, logout } = useAuth();
+  const { user, token, isAuthenticated, isLoading, notice, retryRestore, login, logout } = useAuth();
   const { t } = useLanguage();
   const navigate = useNavigate();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  // Open reports on the user's own exams, shown next to the Manage Exams item.
+  const openReportCount = useOpenReportCount(isAuthenticated ? token : null);
 
   // Close menu when clicking outside
   useEffect(() => {
@@ -229,7 +233,8 @@ const UserMenu: React.FC<{ isExamManagementPage?: boolean }> = ({
                   className="w-full px-4 py-2 text-left text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors duration-150 flex items-center space-x-2"
                 >
                   <span>🛠</span>
-                  <span>{t("manageExams")}</span>
+                  <span className="flex-1">{t("manageExams")}</span>
+                  {openReportCount > 0 && <ReportCountBadge count={openReportCount} label={t("openReports")} />}
                 </button>
 
                 <div className="border-t border-gray-200 dark:border-gray-700 my-1"></div>

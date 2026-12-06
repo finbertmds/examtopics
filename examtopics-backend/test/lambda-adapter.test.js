@@ -13,8 +13,6 @@ delete process.env.TRUST_PROXY;
 const mongoose = require('mongoose');
 const Exam = require('../models/Exam');
 const AuthSession = require('../models/AuthSession');
-const Sheets = require('../services/sheetsService');
-const { mockRateLimitCounters } = require('./support/memoryCounters');
 
 let connectBehaviour = async () => {};
 let connectCalls = 0;
@@ -143,30 +141,23 @@ test('several Set-Cookie headers all reach HTTP API cookies', () => {
   assert.deepEqual(several.cookies, ['a=1', 'b=2']);
 });
 
-test('the report limiter keys on API Gateway source IP, not X-Forwarded-For', async (t) => {
-  mockRateLimitCounters(t);
-  t.mock.method(Sheets, 'appendRow', async () => {});
-  const body = JSON.stringify({ examId: 'saa-c03', topicNumber: 1, questionNumber: 2, reason: 'Other' });
-  const headers = { 'content-type': 'application/json' };
-  for (let i = 1; i <= 5; i += 1) {
-    const ok = await invoke({ method: 'POST', path: '/report', body, sourceIp: '203.0.113.9', headers: { ...headers, 'x-forwarded-for': `192.0.2.${i}` } });
-    assert.equal(ok.statusCode, 200);
-  }
-  const limited = await invoke({ method: 'POST', path: '/report', body, sourceIp: '203.0.113.9', headers: { ...headers, 'x-forwarded-for': '192.0.2.99' } });
-  assert.equal(limited.statusCode, 429);
-  // A base64-encoded body from another client is decoded and accepted.
-  const encoded = await invoke({ method: 'POST', path: '/report', body, base64: true, sourceIp: '203.0.113.10', headers });
-  assert.equal(encoded.statusCode, 200);
+test('a base64-encoded body from API Gateway is decoded before parsing', async () => {
+  const headers = { 'content-type': 'application/json', origin: ORIGIN, 'x-examtopics-session': '1' };
+  const encoded = await invoke({ method: 'POST', path: '/auth/exchange', body: JSON.stringify({ code: 1 }), base64: true, headers });
+  // Parsed as JSON (field validation answers), not rejected as malformed input.
+  assert.equal(encoded.statusCode, 400);
+  assert.equal(JSON.parse(encoded.body).error, 'Valid login code and verifier required');
 });
 
 test('parser limits, malformed bodies, duplicate query values and unknown routes keep their contracts', async (t) => {
-  mockRateLimitCounters(t);
   t.mock.method(Exam, 'findOne', async () => assert.fail('Invalid pagination must not query MongoDB'));
-  const headers = { 'content-type': 'application/json' };
-  const tooLarge = await invoke({ method: 'POST', path: '/report', headers, body: JSON.stringify({ comment: 'a'.repeat(5000) }), sourceIp: '203.0.113.20' });
+  const headers = { 'content-type': 'application/json', origin: ORIGIN, 'x-examtopics-session': '1' };
+  const tooLarge = await invoke({ method: 'POST', path: '/auth/exchange', headers, body: JSON.stringify({ code: 'a'.repeat(5000) }) });
   assert.equal(tooLarge.statusCode, 413);
-  const malformed = await invoke({ method: 'POST', path: '/report', headers, body: '{"broken"', sourceIp: '203.0.113.21' });
+  const malformed = await invoke({ method: 'POST', path: '/auth/exchange', headers, body: '{"broken"' });
   assert.equal(malformed.statusCode, 400);
+  const unauthenticated = await invoke({ method: 'POST', path: '/report', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(unauthenticated.statusCode, 401);
   const duplicate = await invoke({ path: '/api/questions/fixture-exam', query: 'limit=2&limit=3' });
   assert.equal(duplicate.statusCode, 400);
   const missing = await invoke({ path: '/does-not-exist' });

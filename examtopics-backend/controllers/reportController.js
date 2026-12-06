@@ -1,6 +1,7 @@
 const { sendInternalError } = require('../utils/requestFailure');
-const sheetsHelper = require('../services/sheetsService');
-const getFrontendUrl = require('../utils/frontendUrl');
+const reportService = require('../services/reportService');
+
+const NOT_FOUND = { success: false, error: 'Exam or question not found' };
 
 class ReportController {
   async submitReport(req, res) {
@@ -20,20 +21,22 @@ class ReportController {
       return res.status(400).json({ success: false, error: 'Invalid report fields' });
     }
 
-    // Construct the URL and identity from server configuration and verified claims.
-    const query = new URLSearchParams({ topicNumber, questionNumber });
+    let result;
     try {
-      await sheetsHelper.appendRow({
+      result = await reportService.submitReport({
+        code,
         topicNumber,
         questionNumber,
-        examId: code,
         reason: summary,
         comment: notes,
-        user: typeof req.user?.email === 'string' ? req.user.email : '',
-        url: `${getFrontendUrl()}/exam/${encodeURIComponent(code)}?${query}`,
+        userId: req.user.userId,
       });
     } catch {
       return sendInternalError(res, 'report.write_failed', 'Failed to process report');
+    }
+    if (result.error === 'NotFound') return res.status(404).json(NOT_FOUND);
+    if (result.error === 'TooManyReports') {
+      return res.status(429).json({ success: false, error: 'Too many open reports. Wait until some are resolved.' });
     }
 
     return res.json({
@@ -41,6 +44,44 @@ class ReportController {
       message: 'Report submitted successfully',
       timestamp: new Date().toISOString(),
     });
+  }
+
+  async getOpenReportSummary(req, res) {
+    let openReportCount;
+    try {
+      openReportCount = await reportService.countOpenReportsForOwner(req.user.userId);
+    } catch {
+      return sendInternalError(res, 'report.summary_failed', 'Failed to load reports');
+    }
+    return res.json({ success: true, openReportCount });
+  }
+
+  async listReports(req, res) {
+    let result;
+    try {
+      result = await reportService.listReports(req.params.code, req.user.userId, req.query);
+    } catch {
+      return sendInternalError(res, 'report.list_failed', 'Failed to load reports');
+    }
+    if (result.error === 'InvalidQuery') return res.status(400).json({ success: false, error: 'Invalid status, page or limit' });
+    if (result.error === 'ExamNotFound') return res.status(404).json({ success: false, error: result.error });
+    return res.json({ success: true, ...result });
+  }
+
+  async resolveReport(req, res) {
+    if (req.body?.status !== 'resolved') {
+      return res.status(400).json({ success: false, error: 'Only status "resolved" is supported' });
+    }
+    let result;
+    try {
+      result = await reportService.resolveReport(req.params.code, req.params.reportId, req.user.userId);
+    } catch {
+      return sendInternalError(res, 'report.resolve_failed', 'Failed to update report');
+    }
+    if (result.error === 'ExamNotFound' || result.error === 'ReportNotFound') {
+      return res.status(404).json({ success: false, error: result.error });
+    }
+    return res.json({ success: true, report: result.report });
   }
 }
 

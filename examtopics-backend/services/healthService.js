@@ -1,5 +1,4 @@
 const database = require('./databaseService');
-const sheets = require('./sheetsService');
 
 const PROBE_TIMEOUT_MS = 2_000;
 const CACHE_MS = 30_000;
@@ -38,12 +37,10 @@ function cachedProbe(check) {
 }
 
 const mongoReady = cachedProbe((signal) => database.testConnection({ signal }));
-const sheetsReady = cachedProbe((signal) => sheets.testConnection({ signal }));
 
 // Dependency readiness for /health/readiness. Probes are bounded and cached.
 async function checkReadiness() {
-  const [mongodb, googleSheets] = await Promise.all([mongoReady(), sheetsReady()]);
-  return { mongodb, googleSheets };
+  return { mongodb: await mongoReady() };
 }
 
 module.exports = { checkReadiness };

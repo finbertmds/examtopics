@@ -1,14 +1,15 @@
 const serverless = require('serverless-http');
 const connectDB = require('./config/database');
-const createApp = require('./app');
+const { loadRuntimeSecrets } = require('./config/runtimeSecrets');
 const requireDatabase = require('./middleware/requireDatabase');
 
 function positiveInteger(value, fallback) {
   return /^[1-9]\d{0,4}$/.test(value ?? '') ? Number(value) : fallback;
 }
 
-// Small pool per environment: Atlas M0 allows 500 connections in total, shared
-// with Render, the bulk worker, warm environments and deployment overlap.
+// Small pool per environment: Atlas M0 allows 500 connections per cluster,
+// shared with the bulk worker, warm environments, deployment overlap and any
+// other client of the same cluster.
 const mongoOptions = {
   maxPoolSize: positiveInteger(process.env.MONGO_MAX_POOL_SIZE, 2),
   minPoolSize: 0,
@@ -18,11 +19,33 @@ const mongoOptions = {
 };
 
 const connect = () => connectDB(mongoOptions);
-const app = createApp({ beforeRoutes: requireDatabase(connect) });
-// Responses are JSON or text; no API route returns binary content. The client
-// source IP is taken from requestContext.http.sourceIp (set by API Gateway),
-// so TRUST_PROXY must stay unset here.
-const handle = serverless(app, { binary: false });
+
+// The app is built on the first invocation, after secrets are loaded, because
+// auth and session modules read them when required. A failed load is retried
+// by the next invocation.
+let ready = null;
+function init() {
+  if (!ready) {
+    ready = loadRuntimeSecrets().then(() => {
+      const createApp = require('./app');
+      const app = createApp({ beforeRoutes: requireDatabase(connect) });
+      // Responses are JSON or text; no API route returns binary content. The
+      // client source IP is taken from requestContext.http.sourceIp (set by API
+      // Gateway), so TRUST_PROXY must stay unset here.
+      return serverless(app, { binary: false });
+    });
+    ready.catch(() => { ready = null; });
+  }
+  return ready;
+}
+
+const unavailable = {
+  statusCode: 503,
+  headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  cookies: [],
+  body: JSON.stringify({ success: false, error: 'Service temporarily unavailable' }),
+  isBase64Encoded: false,
+};
 
 // HTTP API v2 returns cookies only through `cookies`. serverless-http moves them
 // there when Express sent several Set-Cookie headers, but leaves a single one in
@@ -41,6 +64,12 @@ function normaliseCookies(response) {
 
 async function handler(event, context) {
   if (context) context.callbackWaitsForEmptyEventLoop = false;
+  let handle;
+  try {
+    handle = await init();
+  } catch {
+    return { ...unavailable, headers: { ...unavailable.headers } };
+  }
   const response = await handle(event, context);
   return normaliseCookies(response);
 }

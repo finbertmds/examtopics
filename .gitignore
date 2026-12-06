@@ -10,3 +10,5 @@ reports/
 *secrets.sh
 fna*
 deploy_*.sh
+# Local Lambda bootstrap packages (deploy/codebuild/package_backend.py)
+/build/

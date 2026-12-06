@@ -1,21 +1,22 @@
 const express = require('express');
 const reportController = require('../controllers/reportController');
-const { getUserFromToken } = require('../services/authService');
+const { authenticateToken } = require('../services/authService');
 const { createFixedWindowLimiter } = require('../services/rateLimitService');
 const { logFailure } = require('../utils/requestFailure');
 
 const WINDOW_MS = 60_000;
-const CLIENT_LIMIT = 5;
+const USER_LIMIT = 5;
 // Total across every API instance (Render, each Lambda environment).
 const TOTAL_LIMIT = 30;
 
-// The counters live in MongoDB so the limits hold when the API scales out.
-// Tests pass their own counter to isolate router instances (QA-006).
+// Reports are stored in MongoDB and require a signed-in user. The limiter is
+// keyed on the verified user ID and its counters live in MongoDB, so it holds
+// on Render and when Lambda scales out (SEC-008).
 function createReportRouter({ counter } = {}) {
   const consume = createFixedWindowLimiter({
     name: 'report',
     windowMs: WINDOW_MS,
-    clientLimit: CLIENT_LIMIT,
+    clientLimit: USER_LIMIT,
     totalLimit: TOTAL_LIMIT,
     ...(counter ? { counter } : {}),
   });
@@ -23,9 +24,7 @@ function createReportRouter({ counter } = {}) {
   async function limitReportAttempts(req, res, next) {
     let decision;
     try {
-      // req.ip is the socket peer unless TRUST_PROXY sets a hop count (SEC-022).
-      // On Lambda it is API Gateway's requestContext.http.sourceIp.
-      decision = await consume(req.ip);
+      decision = await consume(`user:${req.user.userId}`);
     } catch {
       // Fail closed: without the shared counter the limits cannot be enforced.
       logFailure('report.limiter_unavailable', res.locals?.requestId);
@@ -39,8 +38,8 @@ function createReportRouter({ counter } = {}) {
   }
 
   const router = express.Router();
-  router.post('/', limitReportAttempts, express.json({ limit: '4kb', inflate: false }),
-    getUserFromToken, reportController.submitReport);
+  router.post('/', authenticateToken, limitReportAttempts,
+    express.json({ limit: '4kb', inflate: false }), reportController.submitReport);
   return router;
 }
 

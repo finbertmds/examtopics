@@ -234,5 +234,18 @@
   "failedToDeleteExam": "Failed to delete exam.",
   "failedToCreateExam": "Failed to create exam.",
   "errorLoadingQuestions": "Unable to load questions. Please try again.",
-  "untitled": "Untitled"
+  "untitled": "Untitled",
+  "questionReports": "Question reports",
+  "viewReports": "Reports",
+  "reportStatusOpen": "Open",
+  "reportStatusResolved": "Resolved",
+  "noReports": "No reports.",
+  "markResolved": "Mark resolved",
+  "reportResolved": "Report marked as resolved",
+  "errorResolvingReport": "Could not update the report. Please try again.",
+  "reportedByYou": "reported by you",
+  "previousPage": "Previous",
+  "nextPage": "Next",
+  "openReports": "open reports",
+  "viewQuestionInExam": "Open question in exam"
 }

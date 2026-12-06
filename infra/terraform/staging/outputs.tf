@@ -1,16 +1,47 @@
-output "api_instance_id" {
-  description = "Staging EC2 instance to administer through Session Manager."
-  value       = aws_instance.api.id
-}
-
-output "api_public_ipv4" {
-  description = "Stable IPv4 for the staging API A record and Atlas staging allowlist."
-  value       = aws_eip.api.public_ip
-}
-
 output "api_url" {
-  description = "Staging API HTTPS origin after DNS and application setup."
+  description = "Staging API HTTPS origin (REACT_APP_BACKEND_URL) after the Cloudflare CNAME points at api_domain_target."
   value       = "https://${local.api_host}"
+}
+
+output "api_domain_target" {
+  description = "Regional API Gateway target for the DNS-only Cloudflare CNAME of the staging API host."
+  value       = aws_apigatewayv2_domain_name.api.domain_name_configuration[0].target_domain_name
+}
+
+output "google_callback_url" {
+  description = "Redirect URI registered on the staging Google OAuth client."
+  value       = "https://${local.api_host}/auth/google/callback"
+}
+
+output "runtime_secret_arn" {
+  description = "Secret whose JSON value an authorized operator sets outside Terraform; this output contains only the identifier."
+  value       = aws_secretsmanager_secret.runtime.arn
+}
+
+output "lambda_function_names" {
+  description = "Functions CodeBuild releases to (API_FUNCTION_NAME, WORKER_FUNCTION_NAME)."
+  value = {
+    api    = aws_lambda_function.api.function_name
+    worker = aws_lambda_function.worker.function_name
+  }
+}
+
+output "lambda_release_alias" {
+  description = "Alias that serves traffic; CodeBuild moves it to each published version."
+  value       = local.release_alias
+}
+
+output "bulk_bucket" {
+  description = "Private bucket for presigned bulk import uploads."
+  value       = aws_s3_bucket.bulk.bucket
+}
+
+output "bulk_queue_url" {
+  value = aws_sqs_queue.bulk.url
+}
+
+output "bulk_dlq_url" {
+  value = aws_sqs_queue.bulk_dlq.url
 }
 
 output "frontend_bucket" {
@@ -31,14 +62,4 @@ output "frontend_distribution_id" {
 output "frontend_url" {
   description = "Staging frontend HTTPS origin after DNS and asset publication."
   value       = "https://${local.frontend_host}"
-}
-
-output "release_repository_url" {
-  description = "Private staging ECR repository for immutable API and proxy image releases."
-  value       = aws_ecr_repository.api.repository_url
-}
-
-output "api_environment_secret_arn" {
-  description = "Secrets Manager ARN for the API env-file; this output contains only the identifier."
-  value       = aws_secretsmanager_secret.api_environment.arn
 }

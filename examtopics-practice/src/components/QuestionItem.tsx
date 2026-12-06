@@ -204,13 +204,16 @@ export const QuestionItem: React.FC<QuestionItemProps> = ({
           >
             📋
           </button>
-          <button
-            onClick={() => setIsReportModalOpen(true)}
-            className="px-2 rounded-full transition-colors bg-red-100 dark:bg-red-900 text-red-600 dark:text-red-400 hover:bg-red-200 dark:hover:bg-red-800 hover:text-red-700 dark:hover:text-red-300"
-            title={t('reportQuestion')}
-          >
-            🚨
-          </button>
+          {/* Reports are stored per user, so only signed-in users can send one. */}
+          {token && (
+            <button
+              onClick={() => setIsReportModalOpen(true)}
+              className="px-2 rounded-full transition-colors bg-red-100 dark:bg-red-900 text-red-600 dark:text-red-400 hover:bg-red-200 dark:hover:bg-red-800 hover:text-red-700 dark:hover:text-red-300"
+              title={t('reportQuestion')}
+            >
+              🚨
+            </button>
+          )}
           <button
             onClick={() => onToggleTraining(question.topic_number!, question.question_number)}
             className={`px-2 rounded-full transition-colors ${isMarkedForTraining

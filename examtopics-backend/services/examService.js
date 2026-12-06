@@ -1,5 +1,6 @@
 const Exam = require('../models/Exam');
 const Question = require('../models/Question');
+const QuestionReport = require('../models/QuestionReport');
 const User = require('../models/User');
 const questionCache = require('./questionCache');
 
@@ -347,6 +348,7 @@ class ExamService {
       const exam = await Exam.findOneAndDelete({ _id: existingExam._id, createdBy: userId }, { session });
       if (!exam) return { error: 'Forbidden' };
       await Question.deleteMany({ examId: exam._id }, { session });
+      await QuestionReport.deleteMany({ examId: exam._id }, { session });
       return { exam };
     });
   }

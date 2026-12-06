@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { Types } = require('mongoose');
 const Exam = require('../models/Exam');
 const Question = require('../models/Question');
+const QuestionReport = require('../models/QuestionReport');
 const examService = require('../services/examService');
 
 const currentExam = {
@@ -107,9 +108,15 @@ test('an exam deletion removes questions belonging to the deleted identity only'
     assert.equal(options?.session, session);
     removed = storedQuestions.filter((question) => matchesFilter(question, filter));
   });
+  let reportFilter;
+  t.mock.method(QuestionReport, 'deleteMany', async (filter, options) => {
+    assert.equal(options?.session, session);
+    reportFilter = filter;
+  });
 
   assert.deepEqual(await examService.deleteExam(currentExam.code, currentExam.createdBy), { exam: currentExam });
   assert.deepEqual(removed, [visibleQuestion]);
+  assert.deepEqual(reportFilter, { examId: currentExam._id });
 });
 
 test('replacing or editing questions affects only the authorized identity', async (t) => {

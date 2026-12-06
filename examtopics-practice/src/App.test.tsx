@@ -30,6 +30,7 @@ function start(progressResponse = () => Promise.resolve(Response.json({ success:
       case '/auth/session': return restore;
       case '/api/exams': return Response.json({ exams: [] });
       case '/api/exams/me/created': return Response.json({ exams: [] });
+      case '/api/exams/me/report-summary': return Response.json({ success: true, openReportCount: 0 });
       case '/api/exams/metadata/info': return Response.json({ categories: [], tags: [] });
       case '/progress/all': return progressResponse();
       case '/progress/completed-exam-ids': return Response.json({ success: true, exams: [] });
@@ -74,13 +75,14 @@ it('loads exams and progress with the restored session after auth/session finish
       idleExpiresAt: Date.now() + 60_000, absoluteExpiresAt: Date.now() + 120_000,
     }));
   });
-  await waitFor(() => expect(requests).toHaveLength(4));
+  await waitFor(() => expect(requests).toHaveLength(5));
   expect(requests[0].path).toBe('/auth/session');
+  // The user menu loads the open-report count once, even under StrictMode.
   expect(requests.slice(1).map(request => request.path).sort()).toEqual([
-    '/api/exams', '/progress/all', '/progress/completed-exam-ids',
+    '/api/exams', '/api/exams/me/report-summary', '/progress/all', '/progress/completed-exam-ids',
   ]);
   expect(requests.slice(1).map(request => request.authorization)).toEqual([
-    'Bearer restored-app-token', 'Bearer restored-app-token', 'Bearer restored-app-token',
+    'Bearer restored-app-token', 'Bearer restored-app-token', 'Bearer restored-app-token', 'Bearer restored-app-token',
   ]);
   expect(await screen.findByRole('heading', { name: /Exam Practice Platform/ })).toBeInTheDocument();
 });

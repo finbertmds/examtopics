@@ -234,5 +234,18 @@
   "failedToDeleteExam": "Không thể xóa đề thi.",
   "failedToCreateExam": "Không thể tạo đề thi.",
   "errorLoadingQuestions": "Không thể tải câu hỏi. Vui lòng thử lại.",
-  "untitled": "Chưa đặt tên"
+  "untitled": "Chưa đặt tên",
+  "questionReports": "Báo cáo câu hỏi",
+  "viewReports": "Báo cáo",
+  "reportStatusOpen": "Chưa xử lý",
+  "reportStatusResolved": "Đã xử lý",
+  "noReports": "Không có báo cáo.",
+  "markResolved": "Đánh dấu đã xử lý",
+  "reportResolved": "Đã đánh dấu báo cáo là đã xử lý",
+  "errorResolvingReport": "Không thể cập nhật báo cáo. Vui lòng thử lại.",
+  "reportedByYou": "do bạn báo cáo",
+  "previousPage": "Trước",
+  "nextPage": "Sau",
+  "openReports": "báo cáo chưa xử lý",
+  "viewQuestionInExam": "Mở câu hỏi trong bộ đề"
 }

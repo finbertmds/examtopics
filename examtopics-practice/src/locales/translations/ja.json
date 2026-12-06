@@ -234,5 +234,18 @@
   "failedToDeleteExam": "試験の削除に失敗しました。",
   "failedToCreateExam": "試験の作成に失敗しました。",
   "errorLoadingQuestions": "問題を読み込めませんでした。もう一度お試しください。",
-  "untitled": "無題"
+  "untitled": "無題",
+  "questionReports": "問題の報告",
+  "viewReports": "報告",
+  "reportStatusOpen": "未対応",
+  "reportStatusResolved": "対応済み",
+  "noReports": "報告はありません。",
+  "markResolved": "対応済みにする",
+  "reportResolved": "報告を対応済みにしました",
+  "errorResolvingReport": "報告を更新できませんでした。もう一度お試しください。",
+  "reportedByYou": "あなたの報告",
+  "previousPage": "前へ",
+  "nextPage": "次へ",
+  "openReports": "件の未対応の報告",
+  "viewQuestionInExam": "試験で問題を開く"
 }

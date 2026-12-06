@@ -32,28 +32,27 @@ Secrets (names): `RENDER_API_KEY`, `RENDER_SERVICE_ID`, `RENDER_BACKEND_SERVICE_
 - MongoDB must support transactions (Atlas replica set) for exam mutations (`docs/audit/sec-07-exam-mutations.md`).
 - SEC-04 ownership backfill must be completed and verified before or with the ownership code (`docs/audit/sec-04-question-ownership.md`). **Production status: NOT VERIFIED.** The code is already on `master`.
 - Production must set distinct private `JWT_SECRET` and `SESSION_SECRET`. Startup fails otherwise (`utils/authSecrets.js`).
-- Production must also set `FRONTEND_URL`, `GOOGLE_CALLBACK_URL`, the OAuth client and the Sheets service account variables (names in `env.example`).
+- Production must also set `FRONTEND_URL`, `GOOGLE_CALLBACK_URL` and the OAuth client variables (names in `env.example`). Question reports are stored in MongoDB; the Google Sheets variables are no longer used.
 
 Use the `release-readiness` skill (`.claude/skills/release-readiness/`) before any merge to `master`.
 
 ## Staging: AWS (CodeBuild automation prepared locally)
 
-- Source deployment: push `develop` → CodeBuild GitHub webhook/App connection → selective frontend/API build/tests → S3/ECR publication → SSM API replacement/readiness. Setup and recovery: [CodeBuild develop guide](migration/codebuild-develop.md). No IAM OIDC or AWS access keys in GitHub are required.
+- Source deployment: push `develop` → CodeBuild GitHub webhook/App connection → selective frontend/API build/tests → Lambda ZIP → `update-function-code --publish` → `live` alias → public `/health/readiness` (aliases move back on failure) → S3 frontend publication. Setup and recovery: [CodeBuild develop guide](migration/codebuild-develop.md). No IAM OIDC or AWS access keys in GitHub are required.
 - Buildspec/controller and IAM templates: `deploy/codebuild/`. The private release-control bucket serializes publication and records the last successful source commit. Cloud resources/webhook are not provisioned by these files; live settings, Free-plan availability, credits/spend and first deployment remain NOT VERIFIED.
 
 - Terraform in `infra/terraform/staging/`, region `ap-southeast-2` (Sydney), `allowed_account_ids` pinned by variable. CloudFront's ACM certificate remains in `us-east-1`:
-  - VPC with a public subnet and no NAT
-  - EC2 t3.micro (IMDSv2 required, encrypted gp3 12 GB, SSM access)
-  - Elastic IP
-  - Security group: 80/443 ingress, 443 and 27015-27017 egress
-  - ECR with a lifecycle policy
-  - Secrets Manager secret for the API environment
+  - API Gateway HTTP API (`$default` route, 2 rps / burst 5 throttle, `execute-api` endpoint disabled) on the custom domain `staging.api.<domain>` (REGIONAL, ACM certificate in `ap-southeast-2`, Cloudflare DNS-only CNAME to `api_domain_target`)
+  - Two arm64 Lambda functions from one ZIP (`examtopics-staging-api`, `examtopics-staging-bulk-worker`), each with a `live` alias that CodeBuild moves; no VPC, EC2, Elastic IP, ECR or Docker
+  - Bulk import: private versioned S3 bucket (one-day lifecycle) and SQS queue with DLQ
+  - Secrets Manager runtime secret `/examtopics/staging/runtime` (five JSON keys, value written outside Terraform)
   - Private S3 + CloudFront with OAC and a routing function
-  - CloudWatch alarm
+  - CloudWatch alarms on DLQ messages and API `Errors` (no actions)
+  - Database: staging Atlas M0 project in Tokyo for now, allowlist `0.0.0.0/0` (Lambda has no fixed egress IP); production Atlas unchanged
   - AWS Budget (only when `budget_alert_email` is supplied)
 - State is **local** (no backend block). `.gitignore` excludes state, plans and tfvars.
-- Offline tests: `terraform test` with `mock_provider` (`tests/staging.tftest.hcl`).
-- Estimated Sydney base cost: about $15.46/month before credits/tax. The provisional CodeBuild-inclusive model is $18.26 with a $19.50 planning allowance against the $20 budget; selected regional CodeBuild pricing and actual duration must be verified before enabling automation ([cost assumptions](migration/aws-staging-costs.md#codebuild-webhook-addition)).
+- Offline tests: `terraform test` with `mock_provider` (`tests/staging.tftest.hcl`, `tests/serverless.tftest.hcl`).
+- Estimated Sydney serverless base cost: about $1.95/month before credits/tax (serverless rates not yet re-checked against the Sydney catalog). The provisional CodeBuild-inclusive model is $4.75 with a planning allowance of about $6 against the $20 budget; a request flood at the 2 rps throttle could add about $13.73; selected regional CodeBuild pricing and actual duration must be verified before enabling automation ([cost assumptions](migration/aws-staging-costs.md#codebuild-webhook-addition)).
 - Architecture and Console review: [AWS staging Mermaid diagrams](migration/aws-staging-architecture.md).
 - Procedure: `docs/migration/aws-staging-runbook.md`. Approval: the report template in `docs/policies/aws-deployment-approval.md`.
 

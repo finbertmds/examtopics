@@ -10,6 +10,8 @@ import UserMenu from './UserMenu';
 import { ThemeToggle } from './ThemeToggle';
 import { LanguageToggle } from './LanguageToggle';
 import ConfirmModal from './ConfirmModal';
+import ExamReportsModal, { ReportCountBadge } from './ExamReportsModal';
+import { notifyReportsChanged } from '../hooks/useOpenReportCount';
 
 const ManageExamsPage: React.FC = () => {
   const { token, isAuthenticated } = useAuth();
@@ -68,6 +70,7 @@ const ManageExamsPage: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [questionModalOpen, setQuestionModalOpen] = useState(false);
+  const [reportsExamCode, setReportsExamCode] = useState<string | null>(null);
   const [topicNumberInput, setTopicNumberInput] = useState<string>('1');
   const [questionNumberInput, setQuestionNumberInput] = useState<string>('');
   const [selectedQuestionExamCode, setSelectedQuestionExamCode] = useState<string | null>(null);
@@ -166,6 +169,14 @@ const ManageExamsPage: React.FC = () => {
     setSelectedQuestion(null);
     setQuestionFormData({ suggested_answer: '', answer: '' });
     setQuestionModalOpen(true);
+  };
+
+  // Opens the Edit Question popup with a reported question already loaded.
+  const openQuestionEditor = (code: string, topicNumber: number, questionNumber: number) => {
+    openQuestionModal({ code });
+    setTopicNumberInput(String(topicNumber));
+    setQuestionNumberInput(String(questionNumber));
+    loadQuestionDetails({ code, topicNumber, questionNumber });
   };
 
   const closeQuestionModal = () => {
@@ -275,10 +286,12 @@ const ManageExamsPage: React.FC = () => {
     setNewQuestionImageUrl('');
   };
 
-  const loadQuestionDetails = async () => {
-    if (!selectedQuestionExamCode) return;
-    const topicNumber = Number(topicNumberInput);
-    const questionNumber = Number(questionNumberInput);
+  // Without a target, loads the question typed into the popup's inputs.
+  const loadQuestionDetails = async (target?: { code: string; topicNumber: number; questionNumber: number }) => {
+    const examCode = target?.code ?? selectedQuestionExamCode;
+    if (!examCode) return;
+    const topicNumber = target?.topicNumber ?? Number(topicNumberInput);
+    const questionNumber = target?.questionNumber ?? Number(questionNumberInput);
     if (!topicNumber || topicNumber <= 0 || !questionNumber || questionNumber <= 0) {
       toast.error(t('pleaseEnterValidQuestionNumber'));
       return;
@@ -286,7 +299,7 @@ const ManageExamsPage: React.FC = () => {
 
     setIsQuestionLoading(true);
     try {
-      const question = await examApi.getQuestion(selectedQuestionExamCode, topicNumber, questionNumber, token);
+      const question = await examApi.getQuestion(examCode, topicNumber, questionNumber, token);
       setSelectedQuestion(question);
       setQuestionFormData({
         question_text: question.question_text || '',
@@ -840,44 +853,55 @@ const ManageExamsPage: React.FC = () => {
                           </span>
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-                          <button
-                            type="button"
-                            onClick={() => handleEditClick(exam)}
-                            className="text-blue-600 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300 mr-4"
-                          >
-                            {t('edit')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openQuestionModal(exam)}
-                            className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300 mr-4"
-                          >
-                            {t('editQuestion')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadExam(exam)}
-                            className="text-green-600 hover:text-green-900 dark:text-green-400 dark:hover:text-green-300 mr-4"
-                          >
-                            {t('downloadExam')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setExamToTransfer(exam.code);
-                              setTransferEmail('');
-                            }}
-                            className="text-purple-600 hover:text-purple-900 dark:text-purple-400 dark:hover:text-purple-300 mr-4"
-                          >
-                            {t('transferExamOwnership')}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(exam.code)}
-                            className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300"
-                          >
-                            {t('delete')}
-                          </button>
+                          {/* Fixed-width badge slot keeps every row's buttons in the same columns. */}
+                          <div className="flex items-center justify-end gap-4">
+                            <button
+                              type="button"
+                              onClick={() => handleEditClick(exam)}
+                              className="text-blue-600 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300"
+                            >
+                              {t('edit')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openQuestionModal(exam)}
+                              className="text-indigo-600 hover:text-indigo-900 dark:text-indigo-400 dark:hover:text-indigo-300"
+                            >
+                              {t('editQuestion')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadExam(exam)}
+                              className="text-green-600 hover:text-green-900 dark:text-green-400 dark:hover:text-green-300"
+                            >
+                              {t('downloadExam')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setReportsExamCode(exam.code)}
+                              className="inline-flex items-center gap-1 text-orange-600 hover:text-orange-900 dark:text-orange-400 dark:hover:text-orange-300"
+                            >
+                              {t('viewReports')}
+                              <ReportCountBadge count={exam.openReportCount} label={t('openReports')} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExamToTransfer(exam.code);
+                                setTransferEmail('');
+                              }}
+                              className="text-purple-600 hover:text-purple-900 dark:text-purple-400 dark:hover:text-purple-300"
+                            >
+                              {t('transferExamOwnership')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(exam.code)}
+                              className="text-red-600 hover:text-red-900 dark:text-red-400 dark:hover:text-red-300"
+                            >
+                              {t('delete')}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -956,6 +980,20 @@ const ManageExamsPage: React.FC = () => {
           </div>
         )}
 
+        <ExamReportsModal
+          examCode={reportsExamCode}
+          token={token}
+          onEditQuestion={(topicNumber, questionNumber) => {
+            if (reportsExamCode) openQuestionEditor(reportsExamCode, topicNumber, questionNumber);
+          }}
+          onClose={() => {
+            setReportsExamCode(null);
+            // Resolving reports changes the open counts in the list and header.
+            refreshExams();
+            notifyReportsChanged();
+          }}
+        />
+
         {questionModalOpen && (
           <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4">
             <div className="w-full max-w-6xl max-h-[90vh] overflow-hidden rounded-2xl bg-white dark:bg-gray-900 shadow-xl">
@@ -1005,7 +1043,7 @@ const ManageExamsPage: React.FC = () => {
                 <div className="flex flex-wrap gap-3">
                   <button
                     type="button"
-                    onClick={loadQuestionDetails}
+                    onClick={() => loadQuestionDetails()}
                     disabled={isQuestionLoading || !questionNumberInput}
                     className={`px-4 py-2 rounded-lg text-sm font-medium text-white ${isQuestionLoading || !questionNumberInput ? 'bg-gray-400 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-700'} transition-colors`}
                   >

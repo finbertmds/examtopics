@@ -1,13 +1,10 @@
 # ExamTopics Backend API
 
-Backend API cho ExamTopics với tích hợp Google Sheets để lưu trữ báo cáo.
-https://docs.google.com/spreadsheets/d/1o6pvyRg75xhNBDitBs7bE1p-pKTzVy02XB5gy0FrEW0
+Backend API cho ExamTopics: đăng nhập Google, đề thi, câu hỏi và tiến độ học. Báo cáo câu hỏi (`POST /report`, cần đăng nhập) được lưu trong MongoDB (collection `questionreports`); không còn dùng Google Sheets.
 
 ## Tính năng
 
-- **POST /report**: Nhận báo cáo và lưu vào Google Sheets
 - **GET /health**: Kiểm tra trạng thái service
-- Tích hợp Google Sheets API
 - Xử lý lỗi và validation
 - CORS support
 - Security headers với Helmet
@@ -26,17 +23,6 @@ npm install
 ```
 
 ### 3. Cấu hình Google Services
-
-#### Tạo Google Service Account:
-1. Vào [Google Cloud Console](https://console.cloud.google.com/)
-2. Tạo project mới hoặc chọn project có sẵn
-3. Enable Google Sheets API
-4. Tạo Service Account
-5. Download JSON key file
-6. Chia sẻ Google Sheet với email của Service Account
-
-#### Tạo Google Sheet:
-Tạo sheet với các cột: `timestamp`, `questionId`, `examId`, `reason`, `comment`, `user`
 
 #### Tạo Google OAuth Credentials:
 1. Vào [Google Cloud Console](https://console.cloud.google.com/)
@@ -82,10 +68,6 @@ cp env.example .env
 
 Cập nhật các giá trị trong `.env`:
 ```env
-GOOGLE_SHEET_ID=your_google_sheet_id_here
-GOOGLE_CLIENT_EMAIL=your_service_account_email@project.iam.gserviceaccount.com
-GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nYour private key here\n-----END PRIVATE KEY-----\n"
-
 # Google OAuth Configuration
 GOOGLE_CLIENT_ID=your_google_oauth_client_id
 GOOGLE_CLIENT_SECRET=your_google_oauth_client_secret
@@ -116,37 +98,13 @@ npm start
 
 ## API Endpoints
 
-### POST /report
-
-Gửi báo cáo mới.
-
-**Request Body:**
-```json
-{
-  "questionId": "string",
-  "examId": "string", 
-  "reason": "string",
-  "comment": "string",
-  "user": "string | null"
-}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "message": "Report submitted successfully",
-  "timestamp": "2024-01-01T00:00:00.000Z"
-}
-```
-
 ### GET /health
 
-Kiểm tra tiến trình HTTP. Endpoint này không gọi MongoDB hoặc Google Sheets.
+Kiểm tra tiến trình HTTP. Endpoint này không gọi MongoDB.
 
 ### GET /health/readiness
 
-Kiểm tra phụ thuộc với thời gian chờ giới hạn và bộ nhớ đệm ngắn. Kết quả có `services.mongodb` và `services.googleSheets`. Trả HTTP 503 nếu MongoDB chưa sẵn sàng. Sheets có trạng thái riêng vì ứng dụng có thể tiếp tục phục vụ câu hỏi khi Sheets gián đoạn.
+Kiểm tra phụ thuộc với thời gian chờ giới hạn và bộ nhớ đệm ngắn. Chỉ ping MongoDB; kết quả có `services.mongodb`. Trả HTTP 503 nếu MongoDB chưa sẵn sàng.
 
 ### GET /auth/me
 
@@ -241,9 +199,8 @@ git push origin main
 ### 3. Cấu hình Environment Variables
 
 Trong Render Dashboard, thêm các environment variables:
-- `GOOGLE_SHEET_ID`
-- `GOOGLE_CLIENT_EMAIL`
-- `GOOGLE_PRIVATE_KEY`
+- `MONGO_URI`, `JWT_SECRET`, `SESSION_SECRET`
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 - `PORT` (Render sẽ tự động set)
 - `FRONTEND_URL` (the only origin CORS allows in production)
 - `GOOGLE_CALLBACK_URL`
@@ -285,16 +242,6 @@ Running any of these against Render production, MongoDB Atlas or other shared da
 # Health check
 curl https://your-service.onrender.com/health
 
-# Submit report
-curl -X POST https://your-service.onrender.com/report \
-  -H "Content-Type: application/json" \
-  -d '{
-    "questionId": "test-123",
-    "examId": "aws-saa-c02",
-    "reason": "Incorrect answer",
-    "comment": "This question has wrong answer",
-    "user": "testuser"
-  }'
 ```
 
 ## Cấu trúc Project
@@ -303,7 +250,6 @@ curl -X POST https://your-service.onrender.com/report \
 examtopics-backend/
 ├── index.js          # Express server và routes
 ├── auth.js           # Authentication middleware
-├── sheets.js         # Google Sheets helper
 ├── progress.js       # Progress service
 ├── config/
 │   └── database.js   # MongoDB connection
@@ -317,11 +263,6 @@ examtopics-backend/
 ```
 
 ## Troubleshooting
-
-### Google Sheets API Errors:
-- Kiểm tra Service Account credentials
-- Đảm bảo Google Sheets API đã được enable
-- Kiểm tra quyền truy cập vào Google Sheet
 
 ### Render Deployment Issues:
 - Kiểm tra build logs trong Render Dashboard

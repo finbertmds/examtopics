@@ -1,6 +1,10 @@
 staging_account_id       = "000000000000"
 staging_domain           = "staging.example.com"
-api_ami_id               = "ami-00000000000000000"
 frontend_certificate_arn = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+api_certificate_arn      = "arn:aws:acm:ap-southeast-2:000000000000:certificate/00000000-0000-0000-0000-000000000000"
+# Bootstrap package from deploy/codebuild/package_backend.py; CodeBuild owns later releases.
+lambda_package_path   = "../../../build/examtopics-backend-lambda.zip"
+lambda_package_sha256 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+# api_reserved_concurrency = 5   # only once the account concurrency limit allows it
 # Supply the alert address after budget creation is included in the approved plan.
 # budget_alert_email = "staging-alerts@example.com"

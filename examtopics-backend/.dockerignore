@@ -3,6 +3,7 @@
 !package.json
 !package-lock.json
 !index.js
+!app.js
 !config/*.js
 !controllers/*.js
 !middleware/*.js

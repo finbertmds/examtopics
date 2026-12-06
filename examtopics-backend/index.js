@@ -19,7 +19,6 @@ if (require.main === module) {
   app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
     console.log(`Health check: http://localhost:${PORT}/health`);
-    console.log(`Report endpoint: POST http://localhost:${PORT}/report`);
   });
 }
 

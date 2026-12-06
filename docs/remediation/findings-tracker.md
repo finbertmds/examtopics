@@ -68,7 +68,7 @@ Plan and sequencing: [remediation-roadmap.md](remediation-roadmap.md) · [implem
 | QA-006 | new | Test fragility | Low | High | **Resolved (merged to `develop` in PR #14; not yet on `master`)** | Limiter test relies on shared module state |
 | QA-007 | AUD-M6 | Tooling | Medium | High | Open | Local toolchain mismatch blocks quality gates |
 | INFRA-001 | new | Cost/performance | Low | High | Open | CloudFront caching disabled for static exam data |
-| INFRA-002 | new | Supply chain | Low | High | **Resolved (branch `fix/remediation-batch-3`, not merged)** | ECR image scanning on push not enabled |
+| INFRA-002 | new | Supply chain | Low | High | **Resolved (branch `fix/remediation-batch-3`, not merged)**; not applicable to staging since 2026-12-06 (ECR removed) | ECR image scanning on push not enabled |
 | INFRA-003 | new | Test gap | Low | High | **Resolved (branch `fix/remediation-batch-3`, not merged)** | Terraform tests miss key assertions |
 | FP-001 | new | Dead code | — | High | False positive | Suspected unused frontend utilities are in use |
 
@@ -108,6 +108,7 @@ Duplicates and related groups:
 - **Impact:** No immutable record of what was deployed. Rollback depends on Render's history.
 - **Likelihood:** Only matters during incident or rollback.
 - **Remediation:** Also push `:${{ github.sha }}`. Keep `:latest` so Render keeps working. For ECR staging, use `api-<full sha>`, because `registry.tf:3` makes tags immutable and lifecycle rules match the `api-` prefix.
+- **Note (2026-12-06):** the staging EC2/ECR/Caddy path was removed in favour of API Gateway HTTP API + Lambda (`infra/terraform/staging/`, local only, not applied). `registry.tf` and the ECR tag scheme no longer exist; staging releases are Lambda versions recorded as `api_version`/`worker_version`/`package_sha256`. The Docker Hub tag remediation for Render production is unaffected.
 - **Dependencies:** OPS-001 (workflow edits are batched).
 - **Complexity / Regression risk:** S / Low
 - **Verification:** The next run shows both tags in Docker Hub, and the Render deploy succeeds unchanged.
@@ -217,6 +218,7 @@ Duplicates and related groups:
   - With trust unset, forwarded headers are ignored.
 - **Resolution (Batch 2 / T2.6):** `utils/trustProxy.js` accepts `TRUST_PROXY` only as a hop count `1`-`5` (anything else stops startup; unset keeps `req.ip` as the socket peer). The limiter keys on `req.ip` and is a per-router factory. Tests: `test/report-limiter-proxy.test.js` (separate buckets behind one trusted hop, leftmost `X-Forwarded-For` spoofing, header ignored when unset, startup refusal). Backend suite 104/104 and frontend build plus 69/69 tests on Node 26.12.1; independent security and QA reviews found no Critical/High issues.
 - **Residual (Low):** setting `TRUST_PROXY` higher than the real proxy count, or exposing the API directly while it is set, lets clients spoof their IP. Keep it unset on Render until the hop count is verified (A2). The single 30/min process bucket is unchanged.
+- **Note (2026-12-06):** the staging EC2/ECR/Caddy path was removed in favour of API Gateway HTTP API + Lambda (`infra/terraform/staging/`, local only, not applied). There is no Caddy hop on staging any more, and the Lambda environment leaves `TRUST_PROXY` unset, so the "`1` on staging" setting above no longer applies to staging. History above is kept as recorded.
 
 ### SEC-023: No Content-Security-Policy
 - **Category / Severity / Confidence:** Hardening / Low / High
@@ -552,6 +554,7 @@ Duplicates and related groups:
 - **Complexity / Regression risk:** S / Low.
 - **Verification:** A `terraform test` assertion.
 - **Resolution (Batch 3 / T3.7):** `registry.tf` enables basic `scan_on_push` ($0). Offline only; applying needs A3.
+- **Note (2026-12-06):** the staging EC2/ECR/Caddy path was removed in favour of API Gateway HTTP API + Lambda (`infra/terraform/staging/`, local only, not applied). `registry.tf` was deleted with the ECR repository, so this finding no longer applies to staging.
 
 ### INFRA-003: Terraform tests miss key assertions
 - **Category / Severity / Confidence:** Test gap / Low / High
@@ -560,6 +563,7 @@ Duplicates and related groups:
 - **Complexity / Regression risk:** S / None.
 - **Verification:** `terraform test` passes with mock provider.
 - **Resolution (Batch 3 / T3.7):** `tests/staging.tftest.hcl` asserts the Report-Only CSP, DENY framing, HSTS without subdomains, both cache behaviours on the custom policy, immutable ECR tags and scan on push. Mutation check: pointing a behaviour back at the managed policy and disabling scanning both fail.
+- **Note (2026-12-06):** the staging EC2/ECR/Caddy path was removed in favour of API Gateway HTTP API + Lambda (`infra/terraform/staging/`, local only, not applied). The ECR tag and scan-on-push assertions no longer apply to staging; the CSP and header assertions remain, and `tests/serverless.tftest.hcl` covers the Lambda resources.
 
 ### FP-001: Suspected unused frontend utilities (False positive)
 - `src/utils/migration.ts` is used by `useProgress.ts:6`.

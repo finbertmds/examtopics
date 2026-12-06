@@ -2,7 +2,9 @@ const { randomUUID } = require('node:crypto');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
-require('dotenv').config();
+// Lambda configuration comes only from the function environment and the
+// runtime secret, never from a bundled .env file.
+if (!process.env.AWS_LAMBDA_FUNCTION_NAME) require('dotenv').config();
 
 const { passport } = require('./services/authService');
 const errorHandler = require('./middleware/errorHandler');

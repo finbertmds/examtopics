@@ -36,6 +36,8 @@ export interface Exam {
   tags: string[];
   isPublished?: boolean;
   createdBy?: string;
+  // Open question reports; only present in the owner's own exam list.
+  openReportCount?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -132,6 +134,27 @@ export interface ReportData {
   examId: string;
   reason: string;
   comment: string;
+}
+
+export type ExamReportStatus = 'open' | 'resolved';
+
+// Owner view of a question report. Reporters other than the owner stay anonymous.
+export interface ExamReport {
+  id: string;
+  topicNumber: number;
+  questionNumber: number;
+  reason: string;
+  comment: string;
+  status: ExamReportStatus;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt: string | null;
+  reportedByOwner: boolean;
+}
+
+export interface ExamReportPage {
+  reports: ExamReport[];
+  pagination: { page: number; limit: number; total: number; totalPages: number };
 }
 
 export interface AuthSession extends UserData {

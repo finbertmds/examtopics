@@ -6,23 +6,25 @@ Luồng này thay phương án GitHub Actions OIDC. AWS CodeBuild nhận GitHub 
 flowchart TD
   G[GitHub: PUSH develop] --> C[CodeBuild: GitHub App connection]
   C --> P[Chọn phần đổi từ release thành công]
-  P --> T[Test và build frontend / API amd64]
+  P --> T[Test, build frontend, đóng gói Lambda ZIP]
   T --> M[Monitoring role: Free plan / credits / budget]
   M --> L[Deployment role: khóa conditional S3]
-  L --> E[ECR immutable image → SSM → EC2 API readiness]
+  L --> E[Lambda: update-function-code --publish → wait → alias live → /health/readiness]
   E --> F[S3 frontend: assets trước, index cuối]
   F --> R[Release record → cập nhật state → mở khóa]
 ```
 
-Frontend-only bỏ qua ECR/SSM; backend-only bỏ qua frontend upload. Nếu cả hai đổi, mọi test/build phải thành công trước publication và API readiness phải thành công trước frontend. API mới cần tương thích frontend cũ trong khoảng chuyển tiếp. Không chạy migrations, đổi secrets, Caddy, Atlas hoặc DNS. Single EC2 có gián đoạn ngắn khi thay container.
+Frontend-only bỏ qua Lambda; backend-only bỏ qua frontend upload. Nếu cả hai đổi, mọi test/build phải thành công trước publication và API readiness phải thành công trước frontend. API mới cần tương thích frontend cũ trong khoảng chuyển tiếp. Không chạy migrations, đổi runtime secret, Atlas hoặc DNS. Luồng frontend giữ nguyên.
+
+Backend (cập nhật 2026-12-06, chỉ local, chưa apply): `package_backend.py` đóng gói một ZIP reproducible từ allowlist backend (`npm ci --omit=dev --ignore-scripts`). Với API rồi worker, `deploy_support.deploy_lambda` chạy `get-alias live` (nhớ version cũ) → `update-function-code --zip-file --publish` → `lambda wait function-updated-v2` → `update-alias live` sang version mới. Sau cả hai, controller gọi `GET <API_READINESS_URL>` (12 lần, cách 5 giây). Nếu bất kỳ bước nào lỗi, mọi alias đã chuyển được đưa về version trước, frontend không được publish và `lock.json` được giữ cho operator recovery. Đổi alias không gây gián đoạn như thay container.
 
 ## 1. Điều kiện trước khi cấu hình
 
 Đây là hướng dẫn cho người vận hành thực hiện **sau phê duyệt từng thao tác** theo [deployment policy](../policies/aws-deployment-approval.md). Chưa có AWS resource hay GitHub setting nào được tạo bởi các file local này.
 
 - Xác minh account ID, region, Free plan ACTIVE, ngày hết hạn, credits USD ít nhất 20 và tổng dự toán tháng không quá USD 20 theo mục 3 của [hướng dẫn deploy](huong-dan-deploy-aws.md). Cập nhật [dự toán có CodeBuild](aws-staging-costs.md#codebuild-webhook-addition). Account reads và lần build đầu cũng cần authorization; không nhấn Start build để thử quyền.
-- Trong account hiện tại phải dùng được CodeBuild, CodeConnections/GitHub App, custom IAM roles, STS AssumeRole, CloudWatch Logs/KMS, S3 và SSM. Việc không có OIDC không được giải quyết bằng cách nâng Paid hay bật advanced features. Nếu một service/permission bị managed policy của AWS chặn, dừng và ghi lại lỗi; không tăng lên AdministratorAccess hoặc thay bằng access keys dài hạn.
-- Staging đã hoạt động theo mục 9–12: ECR immutable, frontend S3 private/versioning/CloudFront, EC2 Docker/network `examtopics-staging`, `examtopics-api`, `examtopics-proxy`, env-file `/etc/examtopics/api.env` và SSM Run Command hoạt động. Giữ port 3001 private, không mở SSH.
+- Trong account hiện tại phải dùng được CodeBuild, CodeConnections/GitHub App, custom IAM roles, STS AssumeRole, CloudWatch Logs/KMS, S3 và Lambda. Việc không có OIDC không được giải quyết bằng cách nâng Paid hay bật advanced features. Nếu một service/permission bị managed policy của AWS chặn, dừng và ghi lại lỗi; không tăng lên AdministratorAccess hoặc thay bằng access keys dài hạn.
+- Staging serverless đã được apply theo [runbook](aws-staging-runbook.md#deployment-steps): frontend S3 private/versioning/CloudFront, hai Lambda `examtopics-staging-api` và `examtopics-staging-bulk-worker` có alias `live`, HTTP API custom domain, runtime secret `/examtopics/staging/runtime` đã có giá trị và DNS `staging.api` đã trỏ CNAME tới `api_domain_target`. Không còn EC2, ECR, Docker, Caddy hay SSM trong staging.
 - Repository và branch `develop` được bảo vệ: review thay đổi source, dependency scripts và `deploy/codebuild/**`; hạn chế người được push/merge. Build project này có khả năng assume deployment role, nên **chỉ chạy source tin cậy**, không chạy PR/fork. Hai assumed roles tách quyền/credentials; không phải sandbox ngăn source độc hại assume role.
 - Chỉ dùng một project cho luồng này; tắt/xóa webhook deploy AWS cũ nếu đã cấu hình sau phê duyệt riêng. Workflow GitHub OIDC đề xuất trước đã được loại khỏi local source. Không sửa Render/master.
 
@@ -36,8 +38,8 @@ Chuẩn bị các metadata dưới đây; không đưa secrets vào tài liệu 
 | `<CONNECTION_ARN>` | ARN connection tạo ở bước 2 |
 | `<FRONTEND_BUCKET>` | Terraform output `frontend_bucket` |
 | `<RELEASE_BUCKET>` | Bucket private riêng tạo ở bước 3 |
-| `<ECR_REPOSITORY_NAME>` | Tên repository ECR, không phải URL |
-| `<INSTANCE_ID>` | Terraform output `api_instance_id` |
+| `<API_FUNCTION_NAME>` | Terraform output `lambda_function_names.api` |
+| `<WORKER_FUNCTION_NAME>` | Terraform output `lambda_function_names.worker` |
 
 ## 2. Kết nối GitHub App, không dùng IAM OIDC
 
@@ -67,7 +69,7 @@ Các keys do controller dùng:
 | `state.json` | Commit và metadata release thành công gần nhất; chỉ ghi sau toàn bộ publication thành công |
 | `releases/<commit>-<build-uuid>/frontend.tar.gz` | Frontend build dùng rollback |
 | `releases/<commit>-<build-uuid>/previous-index.json` | S3 Version ID của index trước publication |
-| `releases/<commit>-<build-uuid>/release.json` | Commit, CodeBuild ID, API digest và index Version ID khi có |
+| `releases/<commit>-<build-uuid>/release.json` | Commit, CodeBuild ID, `api_version`, `worker_version`, `package_sha256` và index Version ID khi có |
 
 Không lưu backend env/secrets trong bucket này. Lần đầu chưa có state thì controller build cả hai. State lỗi không được bỏ qua bằng cách xóa tùy tiện. [AWS conditional writes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html).
 
@@ -104,7 +106,7 @@ Encryption context có kiểu **String** dù giá trị là ARN; dùng `StringEq
 
 3. Tạo CloudWatch log group **`/aws/codebuild/examtopics-staging-develop`**, retention **7 ngày**, associate KMS key ở trên. Không enable S3 build-log output. Copy thông báo lỗi metadata nếu KMS bị chặn, không bỏ encryption để vượt lỗi.
 
-Đây là encryption cho **CloudWatch log group**, khác encryption của CodeBuild artifacts. Build logs không được chứa raw secret payload, env dump hoặc SSM command stdout/stderr. [AWS Logs encryption](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html).
+Đây là encryption cho **CloudWatch log group**, khác encryption của CodeBuild artifacts. Build logs không được chứa raw secret payload, env dump hoặc nội dung runtime secret. [AWS Logs encryption](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html).
 
 ## 5. Ba IAM roles, không cần Identity providers
 
@@ -118,12 +120,12 @@ Vào IAM → Roles → Create role → **Custom trust policy**. Dùng templates 
 
 Tạo role đầu tiên với trust, chưa cần permissions; tạo hai assumed roles rồi quay lại attach service permissions. Trust của service role chỉ cho `codebuild.amazonaws.com`, đúng account và **exact project ARN** `...:project/examtopics-staging-develop`. Hai assumed roles chỉ trust ARN service role đó. Giữ session duration mặc định ít nhất 1 giờ; controller yêu cầu session 3600 giây.
 
-- Service role: source connection, write đúng log group, read `state.json`, assume đúng hai roles. Không có trực tiếp S3 publication/ECR/SSM write.
+- Service role: source connection, write đúng log group, read `state.json`, assume đúng hai roles. Không có trực tiếp S3 publication hoặc Lambda write.
 - Monitor role: chỉ đọc account plan/credits và Cost Explorer.
-- Deploy role: đúng frontend bucket, control keys/prefix, ECR repository và SSM document/instance. `DeleteObject` chỉ cho `lock.json`, không cho frontend/state/release artifacts. Không có IAM write, Secrets Manager, Terraform hoặc CloudFront invalidation.
+- Deploy role: đúng frontend bucket, control keys/prefix; `lambda:UpdateFunctionCode`, `PublishVersion`, `GetFunction`, `GetFunctionConfiguration` trên hai functions và versions của chúng; `lambda:GetAlias`/`UpdateAlias` chỉ trên `<fn>:live`. Các statements ECR và SSM cũ đã bị bỏ. `DeleteObject` chỉ cho `lock.json`, không cho frontend/state/release artifacts. Không có IAM write, Secrets Manager, Lambda configuration/alias khác, Terraform hoặc CloudFront invalidation.
 - Người cấu hình project cần quyền provisioning và `iam:PassRole` **chỉ service role**, với `iam:PassedToService=codebuild.amazonaws.com`; không cấp PassRole cho build role.
 
-EC2 vẫn dùng instance role hiện có để pull ECR; không đổi instance role sang CodeBuild role. `AWS-RunShellScript` chạy root trên đúng instance được cấp, nên đây là quyền deploy nhạy cảm. Live IAM boundaries/SCP có thể chặn dù template đúng; không tự thêm full-access policies.
+Lambda execution roles do Terraform quản lý; deploy role không đổi chúng và không có `iam:PassRole`. Quyền đổi code/alias đồng nghĩa deploy code chạy với runtime secret, nên đây là quyền deploy nhạy cảm. Live IAM boundaries/SCP có thể chặn dù template đúng; không tự thêm full-access policies.
 
 ## 6. Tạo CodeBuild project, chưa bật webhook
 
@@ -142,7 +144,7 @@ CodeBuild → Build projects → Create build project:
 | Environment | Managed image, Linux container, **x86_64**, EC2 compute/on-demand |
 | Managed image | Amazon Linux 2023 x86_64 standard **5.0 hoặc mới hơn có Node 26**; chọn current supported image từ Console |
 | Compute | **BUILD_GENERAL1_SMALL**, không reserved fleet / Lambda compute / Docker image server |
-| Privileged | **Bật** để build Docker amd64 |
+| Privileged | **Tắt**; không còn build Docker (đóng gói ZIP Lambda) |
 | VPC | **No VPC**; không thêm NAT Gateway/endpoints cho luồng này |
 | Service role | Existing role **`examtopics-codebuild-service`** |
 | Buildspec | Use a buildspec file → **`deploy/codebuild/buildspec.yml`** |
@@ -158,7 +160,7 @@ Khi chọn Existing service role, tắt tùy chọn cho phép CodeBuild tự s�
 
 Buildspec dùng Node **26.12.1**, Python **3.13** và kiểm tra version Node với `.nvmrc`. Khi đổi `.nvmrc` phải cập nhật runtime buildspec. Nếu managed image chưa có runtime/CLI hỗ trợ `freetier get-account-plan-state`, S3 conditional Put/Delete thì dừng để review image/toolchain; không nâng plan.
 
-CodeBuild trong VPC không tự có public IP. Chọn No VPC giúp build tải GitHub/npm, gọi AWS public endpoints và SSM mà không tạo NAT tính phí. API readiness được kiểm tra trên EC2 qua SSM, không cần mở `/health/readiness` qua Caddy.
+CodeBuild trong VPC không tự có public IP. Chọn No VPC giúp build tải GitHub/npm, gọi AWS public endpoints và Lambda mà không tạo NAT tính phí. API readiness được kiểm tra qua public custom domain `https://staging.api.<domain>/health/readiness`.
 
 ### Environment variables của project
 
@@ -174,13 +176,14 @@ CodeBuild trong VPC không tự có public IP. Chọn No VPC giúp build tải G
 | `AWS_EXPECTED_MONTHLY_USD` | Tổng dự toán tháng đã review, gồm CI/CD và tài nguyên đang chạy, `0 < value <= 20` |
 | `RELEASE_BUCKET` | Bucket private bước 3, khác frontend bucket |
 | `FRONTEND_BUCKET` | Output `frontend_bucket` |
-| `ECR_REPOSITORY_URL` | Output `release_repository_url`, không tag/digest |
-| `API_INSTANCE_ID` | Output `api_instance_id` |
+| `API_FUNCTION_NAME` | Output `lambda_function_names.api` |
+| `WORKER_FUNCTION_NAME` | Output `lambda_function_names.worker` |
+| `API_READINESS_URL` | `<api_url>/health/readiness`, HTTPS, không query/port |
 | `REACT_APP_BACKEND_URL` | Output `api_url`, HTTPS origin không slash cuối |
 | `REACT_APP_FRONTEND_URL` | Output `frontend_url`, HTTPS origin không slash cuối |
 | `AWS_PAGER` | Chuỗi rỗng |
 
-Không còn cần các `AWS_STAGING_*` GitHub variables hoặc GitHub environment/OIDC roles để chạy luồng mới. Nếu đã tạo, chỉ thu hồi sau review scope/phê duyệt riêng; không tự xóa các roles có thể được luồng khác dùng.
+Không còn cần các `AWS_STAGING_*` GitHub variables hoặc GitHub environment/OIDC roles để chạy luồng mới. Nếu đã tạo, chỉ thu hồi sau review scope/phê duyệt riêng; không tự xóa các roles có thể được luồng khác dùng. Khi chuyển từ luồng EC2, xóa `ECR_REPOSITORY_URL` và `API_INSTANCE_ID` khỏi project sau phê duyệt riêng.
 
 ## 7. Bật webhook sau khi review settings/quyền/chi phí
 
@@ -208,7 +211,7 @@ Không cần tự thêm một webhook GitHub thứ hai hoặc thêm GitHub Actio
 
 Manual mode chỉ được nhận khi cả ba metadata `CODEBUILD_WEBHOOK_EVENT`, `CODEBUILD_WEBHOOK_HEAD_REF`, `CODEBUILD_WEBHOOK_TRIGGER` vắng/rỗng và `CODEBUILD_SOURCE_VERSION` là `develop` hoặc `refs/heads/develop`. Không giả lập/override built-in `CODEBUILD_*` để vượt guard. Giới hạn người có `codebuild:StartBuild`/quyền sửa project vì thao tác này có thể deploy staging. Đây là quyền cho người vận hành dùng luồng manual đã yêu cầu; agent vẫn phải xin phê duyệt exact operation trước khi start/retry build hoặc sửa AWS/GitHub settings.
 
-Start build mới nhận project config hiện tại theo [AWS Console guide](https://docs.aws.amazon.com/codebuild/latest/userguide/run-build-console.html) và [StartBuild API](https://docs.aws.amazon.com/codebuild/latest/APIReference/API_StartBuild.html). RetryBuild khởi động lại build được chỉ định; không dùng làm bảo đảm refresh project settings/source mới. Mọi manual run vẫn kiểm tra Free plan/credits/budget, current head, lock S3, readiness và thứ tự backend trước frontend. **Không tự mở khóa cũ**: nếu còn `lock.json` từ publication lỗi thì xử lý recovery ở mục 9 trước. Thay đổi backend secrets/env-file trên EC2 không nằm trong việc refresh CodeBuild variables; vẫn theo quy trình riêng.
+Start build mới nhận project config hiện tại theo [AWS Console guide](https://docs.aws.amazon.com/codebuild/latest/userguide/run-build-console.html) và [StartBuild API](https://docs.aws.amazon.com/codebuild/latest/APIReference/API_StartBuild.html). RetryBuild khởi động lại build được chỉ định; không dùng làm bảo đảm refresh project settings/source mới. Mọi manual run vẫn kiểm tra Free plan/credits/budget, current head, lock S3, readiness và thứ tự backend trước frontend. **Không tự mở khóa cũ**: nếu còn `lock.json` từ publication lỗi thì xử lý recovery ở mục 9 trước. Thay đổi runtime secret `/examtopics/staging/runtime` không nằm trong việc refresh CodeBuild variables; vẫn theo quy trình riêng.
 
 Manual build luôn build cả hai nên tính đầy đủ minutes/requests vào dự toán tháng, kể cả khi Git không đổi.
 
@@ -217,7 +220,7 @@ Manual build luôn build cả hai nên tính đầy đủ minutes/requests vào 
 | Path | Hành động |
 | --- | --- |
 | `examtopics-practice/**` | Frontend npm ci/test/build rồi upload S3 |
-| `examtopics-backend/**` | Backend npm ci/test, Docker amd64, ECR immutable, SSM replacement/readiness |
+| `examtopics-backend/**` | Backend npm ci/test, đóng gói ZIP, publish Lambda versions, chuyển alias `live`, readiness |
 | `.nvmrc`, `deploy/codebuild/**` | Cả hai |
 | `infra/**`, docs, batch/downloader, GitHub CI workflows | Không tự publish app; infra cần review/apply riêng; data output cập nhật trong app sẽ trigger theo path app |
 
@@ -225,9 +228,9 @@ Với webhook, state lưu commit của **release thành công**, không chỉ `w
 
 Controller giữ base service credentials cho Git helper, dùng credentials monitoring/deploy chỉ trong subprocess AWS tương ứng. Không log STS credentials. Sau test/build: kiểm tra plan/credits/budget, acquire lock, kiểm tra current head và monitoring lần nữa sau khi chờ, rồi publish. Build/test fail không assume publication role; preflight fail trước publication mở khóa bình thường.
 
-API tag là `api-<commit>-<build-uuid>`, chạy bằng digest; không sửa `api-latest`/`proxy-latest`, không đổi ECR mutability. SSM pull trước khi stop/rm; giữ network, no-public-port, cap-drop/no-new-privileges và env-file hiện có. Proxy/Caddy volumes giữ nguyên. Frontend lưu artifact và old index Version ID, upload assets trước/index cuối với no-cache, không `--delete`, không invalidation.
+Mỗi release backend publish một version bất biến cho mỗi function rồi chuyển alias `live`; không sửa `$LATEST` configuration, environment, IAM hay runtime secret. Frontend lưu artifact và old index Version ID, upload assets trước/index cuối với no-cache, không `--delete`, không invalidation.
 
-Sau publication thành công, archive `release.json`, update `state.json`, conditional delete lock đúng ETag. Lưu record dài hạn ngoài retention theo mục 16 của hướng dẫn deploy. Xác minh OAuth, sessions, API chức năng, writes/user isolation, Sheets/report, browser và cost theo mục 12; internal readiness không chứng minh mọi integration hoạt động.
+Sau publication thành công, archive `release.json`, update `state.json` (backend ghi `api_version`, `worker_version`, `package_sha256` thay cho `api_image` cũ), conditional delete lock đúng ETag. Lưu record dài hạn ngoài retention theo mục 16 của hướng dẫn deploy. Xác minh OAuth, sessions, API chức năng, writes/user isolation, browser và cost theo mục 12; internal readiness không chứng minh mọi integration hoạt động.
 
 ## 9. Khi build/deploy lỗi
 
@@ -239,20 +242,19 @@ Sau publication thành công, archive `release.json`, update `state.json`, condi
 | Git fetch/current-head fail | Kiểm tra full clone, Git credential helper và service-role connection permissions; không cấp token permission cho deploy role |
 | Stale develop commit | Không deploy commit cũ; theo dõi build của head mới |
 | Test/build fail | Không publication, sửa source rồi push theo phê duyệt |
-| Lock busy / timeout | Kiểm tra build đang giữ lock và SSM command còn chạy không; không tự steal/xóa lock |
-| SSM Failed/TimedOut/unknown hoặc S3/ECR publication lỗi | Frontend tiếp theo bị chặn khi backend chưa ready; giữ `lock.json`, không tự rollback/retry |
+| Lock busy / timeout | Kiểm tra build đang giữ lock còn chạy không; không tự steal/xóa lock |
+| Lambda update/wait/alias hoặc readiness lỗi, S3 publication lỗi | Controller tự đưa các alias đã chuyển về version trước; frontend bị chặn khi backend chưa ready; giữ `lock.json`, không tự retry |
 | Plan/credits/spend không xác minh được | Fail closed; không nâng Paid để mở API |
 
-**Recovery lock sau publication lỗi:** người vận hành xác minh tất cả CodeBuild/SSM operations liên quan đã kết thúc, kiểm tra actual API digest/readiness và index version, chọn tiếp tục source release hay rollback theo mục 16. Sau phê duyệt riêng cho exact lock recovery, xóa **current `lock.json`** của đúng control bucket (không xóa state/releases hoặc versions hàng loạt). Tiếp theo retry/redeliver/push được duyệt với current head. `state.json` giữ release thành công trước đó nên lần sau vẫn nhận các app từng đổi; không sửa state thành commit đã deploy dở. Nếu status operation chưa rõ, giữ khóa và điều tra. Nếu frontend upload một phần, old assets/version vẫn giữ được; không xóa để thử lại.
+**Recovery lock sau publication lỗi:** người vận hành xác minh tất cả CodeBuild operations liên quan đã kết thúc, kiểm tra version thực tế của alias `live` trên hai functions, readiness và index version, chọn tiếp tục source release hay rollback theo mục 16. Sau phê duyệt riêng cho exact lock recovery, xóa **current `lock.json`** của đúng control bucket (không xóa state/releases hoặc versions hàng loạt). Tiếp theo retry/redeliver/push được duyệt với current head. `state.json` giữ release thành công trước đó nên lần sau vẫn nhận các app từng đổi; không sửa state thành commit đã deploy dở. Nếu status operation chưa rõ, giữ khóa và điều tra. Nếu frontend upload một phần, old assets/version vẫn giữ được; không xóa để thử lại. Rollback backend thủ công là chuyển alias `live` về version trước (`aws lambda update-alias --function-name <fn> --name live --function-version <previous>`, version lấy từ `state.json`/release records); đây là cloud mutation cần phê duyệt riêng.
 
-Chỉ gửi command ID/status và lỗi đã lọc. Không dump env-file, STS response, credentials, raw app logs hoặc toàn bộ docker inspect.
+Chỉ gửi version/status và lỗi đã lọc. Không dump runtime secret, STS response, credentials, raw app logs hoặc toàn bộ function configuration.
 
 ## 10. Offline checks
 
 ```bash
 python3 -m unittest discover -s deploy/codebuild -p 'test_*.py'
-bash -n deploy/codebuild/replace-api.sh
 git diff --check
 ```
 
-Parse buildspec YAML và IAM JSON templates khi review. Không chạy `release.py`, `deploy_support.py guard/backend` local khi chưa được duyệt AWS access/deployment. Kiểm thử live không được thay thế bằng mock: connection/App permissions, Free-plan eligibility, IAM/SCP, KMS/logging, webhook delivery, S3 conditional writes và SSM host phải được xác minh sau khi thao tác tương ứng được phê duyệt.
+Các tests này chạy offline hoàn toàn; `replace-api.sh` không còn tồn tại. Parse buildspec YAML và IAM JSON templates khi review. Không chạy `release.py`, `deploy_support.py guard/backend` local khi chưa được duyệt AWS access/deployment. Kiểm thử live không được thay thế bằng mock: connection/App permissions, Free-plan eligibility, IAM/SCP, KMS/logging, webhook delivery, S3 conditional writes và Lambda publish/alias phải được xác minh sau khi thao tác tương ứng được phê duyệt.

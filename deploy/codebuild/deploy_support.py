@@ -80,42 +80,90 @@ def guard(env=None):
           'Billing data may be delayed; credits/refunds excluded.')
 
 
-def deploy_backend(env=None):
-    account, region = os.environ['AWS_ACCOUNT_ID'], os.environ['AWS_REGION']
-    repository, image = os.environ['ECR_REPOSITORY_URL'], os.environ['API_IMAGE']
-    instance = os.environ['API_INSTANCE_ID']
+RELEASE_ALIAS = 'live'
+
+
+def check_readiness(url, attempts=12, delay=5):
+    """GET /health/readiness through the public API host until it answers 200.
+
+    Redirects are not followed: only a direct 200 from the staging host counts.
+    """
+    from urllib.error import URLError
+    from urllib.request import HTTPRedirectHandler, build_opener
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    opener = build_opener(NoRedirect)
+    for _ in range(attempts):
+        try:
+            with opener.open(url, timeout=10) as response:
+                if response.status == 200:
+                    return
+        except (URLError, OSError):
+            pass  # HTTPError (503 while the database connects, or 3xx) is a URLError.
+        time.sleep(delay)
+    raise RuntimeError('API readiness check failed')
+
+
+def deploy_lambda(package, env=None):
+    """Publish the package to both functions and move their live aliases.
+
+    The API is released first, then the worker. If any step or the readiness
+    check fails, every alias already moved goes back to its previous version.
+    Returns the published versions.
+    """
+    from urllib.parse import urlsplit
+    region = os.environ['AWS_REGION']
+    names = {'api': os.environ['API_FUNCTION_NAME'], 'worker': os.environ['WORKER_FUNCTION_NAME']}
+    readiness = os.environ['API_READINESS_URL']
     assert re.fullmatch(r'[a-z]{2}-[a-z]+-\d', region), 'Invalid region'
-    assert re.fullmatch(re.escape(f'{account}.dkr.ecr.{region}.amazonaws.com/')
-                        + r'[a-z0-9][a-z0-9/_-]*', repository), 'Wrong ECR target'
-    assert re.fullmatch(re.escape(repository) + r'@sha256:[0-9a-f]{64}', image), 'Invalid digest'
-    assert re.fullmatch(r'i-[0-9a-f]{17}', instance), 'Invalid instance ID'
-    # Validated values contain no shell metacharacters. No secret values leave EC2.
-    script = f"export AWS_REGION='{region}' API_IMAGE='{image}'\n"
-    script += Path(__file__).with_name('replace-api.sh').read_text()
-    command = aws('ssm', 'send-command', '--instance-ids', instance,
-                  '--document-name', 'AWS-RunShellScript', '--timeout-seconds', '60',
-                  '--parameters', json.dumps({'commands': ['bash -se <<\'DEPLOY_API\'\n'
-                                                         + script + '\nDEPLOY_API'],
-                                              'executionTimeout': ['600']}), env=env)['Command']['CommandId']
-    print(f'SSM command: {command}', flush=True)
-    for _ in range(150):
-        time.sleep(5)
-        # Run Command is eventually consistent. Never print remote stdout/stderr.
-        result = subprocess.run(['aws', 'ssm', 'get-command-invocation',
-                                 '--command-id', command, '--instance-id', instance,
-                                 '--query', 'Status', '--output', 'text', '--no-cli-pager'],
-                                capture_output=True, text=True, env=env)
-        if result.returncode:
-            if 'InvocationDoesNotExist' in result.stderr:
-                continue
-            raise RuntimeError(f'Cannot read status for SSM command {command}')
-        status = result.stdout.strip()
-        if status == 'Success':
-            print('API replacement and internal readiness succeeded')
-            return
-        if status not in ('Pending', 'InProgress', 'Delayed'):
-            raise RuntimeError(f'SSM command {command}: {status}; inspect safely on host')
-    raise RuntimeError(f'SSM command {command} status unknown; inspect before retrying')
+    assert all(re.fullmatch(r'[A-Za-z0-9_-]{1,64}', name) for name in names.values()), \
+        'Invalid function name'
+    url = urlsplit(readiness)
+    # The readiness host must be the staging API the frontend is built for, so
+    # a misconfigured URL (another environment) cannot pass for staging.
+    backend = urlsplit(os.environ['REACT_APP_BACKEND_URL'])
+    assert (url.scheme == 'https' and url.hostname and url.path == '/health/readiness'
+            and not (url.query or url.fragment or url.username or url.port)
+            and url.hostname == backend.hostname and url.hostname.startswith('staging.')), \
+        'Invalid readiness URL'
+    assert Path(package).is_file() and str(package).endswith('.zip'), 'Missing package'
+
+    previous, released = {}, {}
+    try:
+        for part, name in names.items():
+            previous[part] = aws('lambda', 'get-alias', '--function-name', name,
+                                 '--name', RELEASE_ALIAS, env=env)['FunctionVersion']
+            version = aws('lambda', 'update-function-code', '--function-name', name,
+                          '--zip-file', f'fileb://{package}', '--publish', env=env)['Version']
+            assert re.fullmatch(r'[1-9]\d*', version), 'Unexpected published version'
+            # Update finished (GetFunction) and the published version is Active
+            # (GetFunctionConfiguration) before the alias moves to it.
+            for waiter in ('function-updated-v2', 'published-version-active'):
+                subprocess.run(['aws', 'lambda', 'wait', waiter, '--function-name', name,
+                                '--qualifier', version, '--no-cli-pager'],
+                               check=True, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # Recorded before the call: if the CLI fails after AWS applied the
+            # move, the rollback below still restores the previous version.
+            released[part] = version
+            aws('lambda', 'update-alias', '--function-name', name, '--name', RELEASE_ALIAS,
+                '--function-version', version, env=env)
+            print(f'{part}: {name}:{RELEASE_ALIAS} -> version {version}', flush=True)
+        check_readiness(readiness)
+        return released
+    except BaseException as failure:
+        # Try every rollback even if one fails, then raise the original error.
+        for part in released:
+            try:
+                aws('lambda', 'update-alias', '--function-name', names[part], '--name', RELEASE_ALIAS,
+                    '--function-version', previous[part], env=env)
+                print(f'{part}: rolled back to version {previous[part]}', flush=True)
+            except Exception:
+                failure.add_note(f'Rollback of {names[part]}:{RELEASE_ALIAS} to version '
+                                 f'{previous[part]} failed; operator recovery required')
+        raise
 
 
 def assume_role(variable):
@@ -160,8 +208,8 @@ if __name__ == '__main__':
         print('\n'.join(f'{key}={str(value).lower()}' for key, value in selected.items()))
     elif sys.argv[1] == 'guard':
         guard()
-    elif sys.argv[1] == 'backend':
-        deploy_backend()
+    elif sys.argv[1] == 'lambda':
+        print(json.dumps(deploy_lambda(sys.argv[2])))
     elif sys.argv[1] == 'current-head':
         require_current_head()
     else:

@@ -10,10 +10,8 @@ process.env.GOOGLE_CLIENT_ID = 'oauth-test-client';
 process.env.GOOGLE_CLIENT_SECRET = randomBytes(32).toString('hex');
 
 const { generateToken } = require('../services/authService');
-const Sheets = require('../services/sheetsService');
 const AuthSession = require('../models/AuthSession');
 const app = require('../index');
-const { mockRateLimitCounters } = require('./support/memoryCounters');
 
 const user = { _id: 'local-user', email: 'verified@example.test', name: 'Verified' };
 function fixtureBearer(t) {
@@ -25,8 +23,6 @@ function fixtureBearer(t) {
   t.mock.method(AuthSession, 'findOne', async ({ _id }) => _id === session._id ? session : null);
   return generateToken(user, session);
 }
-
-const report = { examId: 'saa-c03', topicNumber: 1, questionNumber: 2, reason: 'Other' };
 
 function request({ url, body, token, ip = '192.0.2.10', forwarded = '192.0.2.20' }) {
   return new Promise((resolve, reject) => {
@@ -52,17 +48,20 @@ function request({ url, body, token, ip = '192.0.2.10', forwarded = '192.0.2.20'
   });
 }
 
-test('report parser rejects oversized and malformed input without reflecting it', async (t) => {
-  mockRateLimitCounters(t);
-  t.mock.method(Sheets, 'appendRow', () => assert.fail('Invalid report should not reach Google Sheets'));
+test('a small-body parser rejects oversized and malformed input without reflecting it', async (t) => {
   const errors = [];
   t.mock.method(console, 'error', (...args) => errors.push(args));
-  const url = '/report';
-  assert.equal((await request({ url, body: JSON.stringify({ ...report, comment: 'a'.repeat(4096) }) })).status, 413);
-  const malformed = await request({ url, body: '{"fixture":"private report text"' });
+  const url = '/auth/exchange';
+  assert.equal((await request({ url, body: JSON.stringify({ code: 'a'.repeat(4096) }) })).status, 413);
+  const malformed = await request({ url, body: '{"fixture":"private request text"' });
   assert.equal(malformed.status, 400);
-  assert.doesNotMatch(malformed.body.toString(), /private report text/);
-  assert.doesNotMatch(JSON.stringify(errors), /private report text/);
+  assert.doesNotMatch(malformed.body.toString(), /private request text/);
+  assert.doesNotMatch(JSON.stringify(errors), /private request text/);
+});
+
+test('reports require authentication before the body is parsed', async () => {
+  const response = await request({ url: '/report', body: '{' });
+  assert.equal(response.status, 401);
 });
 
 test('authentication runs before exam import parsing and large limits apply only to imports', async (t) => {
@@ -74,39 +73,4 @@ test('authentication runs before exam import parsing and large limits apply only
   assert.equal(imported.status, 400);
   assert.equal(JSON.parse(imported.body).success, false);
   assert.equal((await request({ url: '/auth/exchange', body, token })).status, 413);
-});
-
-test('report identity and link come from authenticated claims and server configuration', async (t) => {
-  mockRateLimitCounters(t);
-  const rows = [];
-  t.mock.method(Sheets, 'appendRow', (row) => rows.push(row));
-  const url = '/report';
-  const body = JSON.stringify({ ...report, user: 'caller@example.test', url: 'https://caller.example.test' });
-  assert.equal((await request({ url, body, ip: '192.0.2.12' })).status, 200);
-  assert.equal((await request({ url, body, ip: '192.0.2.13', token: fixtureBearer(t) })).status, 200);
-  assert.deepEqual(rows.map((row) => row.user), ['', 'verified@example.test']);
-  assert.equal(rows[1].url, 'https://stage.example.test/exam/saa-c03?topicNumber=1&questionNumber=2');
-});
-
-test('report attempts are capped by socket client and in total', async (t) => {
-  mockRateLimitCounters(t);
-  // Windows are fixed (aligned to the minute) so every instance agrees on them.
-  const now = (Math.floor(Date.now() / 60_000) + 1) * 60_000;
-  let elapsed = 0;
-  t.mock.method(Date, 'now', () => now + elapsed);
-  t.mock.method(Sheets, 'appendRow', async () => {});
-  const url = '/report';
-  const body = JSON.stringify(report);
-  for (let i = 1; i <= 5; i += 1) {
-    assert.equal((await request({ url, body, ip: '192.0.2.1' })).status, 200);
-  }
-  const clientLimited = await request({ url, body, ip: '192.0.2.1', forwarded: '192.0.2.99' });
-  assert.equal(clientLimited.status, 429);
-  assert.equal(clientLimited.headers['retry-after'], '60');
-  for (let i = 2; i <= 26; i += 1) {
-    assert.equal((await request({ url, body, ip: `192.0.2.${i}` })).status, 200);
-  }
-  assert.equal((await request({ url, body, ip: '192.0.2.27' })).status, 429);
-  elapsed = 60_000;
-  assert.equal((await request({ url, body, ip: '192.0.2.27' })).status, 200);
 });

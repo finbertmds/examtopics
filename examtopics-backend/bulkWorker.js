@@ -1,5 +1,5 @@
 const connectDB = require('./config/database');
-const importJobs = require('./services/importJobService');
+const { loadRuntimeSecrets } = require('./config/runtimeSecrets');
 const { logFailure } = require('./utils/requestFailure');
 
 const mongoOptions = {
@@ -23,7 +23,11 @@ function jobIdFrom(record) {
 async function handler(event, context) {
   if (context) context.callbackWaitsForEmptyEventLoop = false;
   const batchItemFailures = [];
+  let importJobs;
   try {
+    // Secrets first: the job service requires auth modules that read them.
+    await loadRuntimeSecrets();
+    importJobs = require('./services/importJobService');
     await connectDB(mongoOptions);
   } catch {
     return { batchItemFailures: (event.Records ?? []).map((record) => ({ itemIdentifier: record.messageId })) };

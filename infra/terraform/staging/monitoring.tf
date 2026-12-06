@@ -1,17 +1,36 @@
-resource "aws_cloudwatch_metric_alarm" "api_status" {
-  alarm_name          = "${local.name}-api-instance-status"
-  alarm_description   = "EC2 reports an instance or platform status check failure."
-  namespace           = "AWS/EC2"
-  metric_name         = "StatusCheckFailed"
+# No alarm actions: like the budget, these are signals for the operator.
+resource "aws_cloudwatch_metric_alarm" "bulk_dlq" {
+  alarm_name          = "${local.name}-bulk-dlq"
+  alarm_description   = "An import job message exhausted its retries."
+  namespace           = "AWS/SQS"
+  metric_name         = "ApproximateNumberOfMessagesVisible"
   statistic           = "Maximum"
   period              = 300
-  evaluation_periods  = 2
-  threshold           = 1
-  comparison_operator = "GreaterThanOrEqualToThreshold"
-  treat_missing_data  = "missing"
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
 
   dimensions = {
-    InstanceId = aws_instance.api.id
+    QueueName = aws_sqs_queue.bulk_dlq.name
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "api_errors" {
+  alarm_name          = "${local.name}-api-errors"
+  alarm_description   = "The live API function returned invocation errors."
+  namespace           = "AWS/Lambda"
+  metric_name         = "Errors"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    FunctionName = aws_lambda_function.api.function_name
+    Resource     = "${aws_lambda_function.api.function_name}:${local.release_alias}"
   }
 }
 

@@ -7,8 +7,9 @@ import subprocess
 import tempfile
 import time
 
-from deploy_support import (assume_role, aws, changed_components, deploy_backend,
+from deploy_support import (assume_role, aws, changed_components, deploy_lambda,
                             guard, put_record, read_record, require_current_head)
+from package_backend import build_package
 
 
 def run(*command, **kwargs):
@@ -69,7 +70,7 @@ class ReleaseLock:
                            ['PreconditionFailed', 'ConditionalRequestConflict']):
                     raise
                 time.sleep(10)
-        raise RuntimeError('Release lock busy; inspect CodeBuild/SSM before retrying')
+        raise RuntimeError('Release lock busy; inspect CodeBuild and Lambda aliases before retrying')
 
     def __exit__(self, error_type, error, traceback):
         if error_type and self.publishing:
@@ -80,6 +81,7 @@ class ReleaseLock:
 
 
 def build(selected):
+    """Test and build the selected applications; returns the backend package."""
     version = subprocess.check_output(['node', '--version'], text=True).strip().removeprefix('v')
     if version != Path('.nvmrc').read_text().strip().removeprefix('v'):
         raise ValueError('Node version must match .nvmrc; update buildspec runtime when changing it')
@@ -95,31 +97,16 @@ def build(selected):
                 raise ValueError('Require explicit HTTPS staging origins')
         run('npm', 'run', 'build', cwd='examtopics-practice')
     if selected['backend']:
-        run('docker', 'build', '--platform', 'linux/amd64', '-t', 'examtopics-api:release',
-            'examtopics-backend')
+        package = build_package(Path(tempfile.mkdtemp()) / 'examtopics-backend-lambda.zip')
+        print(f"Backend package: {package['zipped']} bytes, sha256 {package['sha256']}", flush=True)
+        return package
+    return None
 
 
-def publish_backend(tag, env):
-    repository = os.environ['ECR_REPOSITORY_URL']
-    account, region = os.environ['AWS_ACCOUNT_ID'], os.environ['AWS_REGION']
-    if not re.fullmatch(re.escape(f'{account}.dkr.ecr.{region}.amazonaws.com/')
-                        + r'[a-z0-9][a-z0-9/_-]*', repository):
-        raise ValueError('Wrong ECR target')
-    registry = repository.split('/')[0]
-    # Keep the password in a pipe/input buffer only; never print command output containing it.
-    password = subprocess.check_output(['aws', 'ecr', 'get-login-password'], env=env)
-    run('docker', 'login', '--username', 'AWS', '--password-stdin', registry, input=password)
-    try:
-        run('docker', 'tag', 'examtopics-api:release', f'{repository}:{tag}')
-        run('docker', 'push', f'{repository}:{tag}')
-        digest = aws('ecr', 'describe-images', '--repository-name', repository.split('/', 1)[1],
-                     '--image-ids', f'imageTag={tag}', env=env)['imageDetails'][0]['imageDigest']
-        image = f'{repository}@{digest}'
-        os.environ['API_IMAGE'] = image
-        deploy_backend(env)
-        return image
-    finally:
-        subprocess.run(['docker', 'logout', registry], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def publish_backend(package, env):
+    versions = deploy_lambda(package['path'], env)
+    return {'api_version': versions['api'], 'worker_version': versions['worker'],
+            'package_sha256': package['sha256']}
 
 
 def publish_frontend(prefix, env):
@@ -166,7 +153,14 @@ def main():
     print(f'Build mode: {mode}; commit: {head}; applications: {selected}', flush=True)
     if not any(selected.values()):
         return
-    build(selected)
+    if selected['backend']:
+        # Fail before the lock: a project still configured for the retired EC2
+        # flow must not leave lock.json behind for operator recovery.
+        missing = [key for key in ('API_FUNCTION_NAME', 'WORKER_FUNCTION_NAME', 'API_READINESS_URL',
+                                   'REACT_APP_BACKEND_URL') if not os.environ.get(key)]
+        if missing:
+            raise ValueError(f'Missing CodeBuild settings for the Lambda release: {missing}')
+    package = build(selected)
     require_current_head()
     identifier = os.environ['CODEBUILD_BUILD_ID'].rsplit(':', 1)[-1]
     if not re.fullmatch(r'[0-9a-f-]{36}', identifier):
@@ -187,7 +181,8 @@ def main():
         lock.publishing = True
         record = dict(previous, commit=head, build=os.environ['CODEBUILD_BUILD_ID'], trigger=mode)
         if selected['backend']:
-            record['api_image'] = publish_backend(f'api-{head}-{identifier}', deployment)
+            record.pop('api_image', None)  # Field of the retired EC2 release flow.
+            record.update(publish_backend(package, deployment))
         if selected['frontend']:
             record['index_version'] = publish_frontend(prefix, deployment)
         put_record(bucket, f'{prefix}/release.json', record, deployment)

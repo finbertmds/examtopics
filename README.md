@@ -42,8 +42,6 @@ ExamTopics → Go downloader / Python retry → JSON, Markdown trong batch/
                               Import JSON qua giao diện /admin
                                               │
 React practice ← REST API (Express) ← MongoDB (đề, câu hỏi, user, tiến độ)
-                         │
-                    Google Sheets (báo cáo)
 ```
 
 Ứng dụng hiện tải danh sách đề và câu hỏi qua `/api`, lưu trong MongoDB. `public/exams/` chứa dữ liệu mẫu/nguồn migration; chỉ copy JSON vào đó chưa đưa đề lên danh sách của ứng dụng. Ảnh tĩnh được phục vụ từ `examtopics-practice/public/img/`.
@@ -53,7 +51,7 @@ React practice ← REST API (Express) ← MongoDB (đề, câu hỏi, user, ti�
 Yêu cầu:
 
 - Node.js **26.12.1**, theo `.nvmrc` và `engines` của hai project Node.
-- MongoDB và cấu hình Google OAuth để chạy luồng đăng nhập đầy đủ; Google Sheets để nhận báo cáo.
+- MongoDB và cấu hình Google OAuth để chạy luồng đăng nhập đầy đủ.
 - Go **1.24.2 trở lên** nếu sử dụng downloader.
 - Python 3; các script batch dùng cú pháp yêu cầu **Python 3.10 trở lên**.
 - Docker nếu chạy container hoặc sử dụng cấu hình MongoDB trong backend.
@@ -83,8 +81,6 @@ Backend mặc định chạy tại `http://localhost:3001`. Cấu hình theo [`e
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google OAuth |
 | `JWT_SECRET`, `SESSION_SECRET` | Khóa ký token và session |
 | `FRONTEND_URL` | URL frontend để chuyển hướng đăng nhập |
-| `GOOGLE_SHEET_ID` | Google Sheet nhận báo cáo |
-| `GOOGLE_CLIENT_EMAIL`, `GOOGLE_PRIVATE_KEY` | Service account có quyền ghi vào Sheet |
 | `PORT`, `NODE_ENV` | Cổng và môi trường chạy |
 
 OAuth callback ở môi trường development là `http://localhost:3001/auth/google/callback`; đăng ký URL này trong Google OAuth client. Trong production, đặt thêm `GOOGLE_CALLBACK_URL` theo domain backend. CORS chỉ cho phép origin của `FRONTEND_URL` trong production (thêm `localhost:3000/3001` khi phát triển); xem `utils/corsOrigins.js`.
@@ -131,7 +127,7 @@ Backend chia thành `routes/`, `controllers/`, `services/`, `models/`, `middlewa
 
 | Nhóm | Endpoint chính |
 | --- | --- |
-| Trạng thái | `GET /health` (liveness), `GET /health/readiness` (MongoDB và Sheets) |
+| Trạng thái | `GET /health` (liveness), `GET /health/readiness` (chỉ ping MongoDB) |
 | Đăng nhập | `GET /auth/google`, `GET /auth/google/callback`, `POST /auth/exchange`, `GET /auth/me`, `POST /auth/session`, `POST /auth/activity`, `POST /auth/logout` |
 | Đọc đề | `GET /api/exams`, `GET /api/exams/:code`, `GET /api/exams/metadata/info` |
 | Đọc câu hỏi | `GET /api/questions/:code`, `GET /api/questions/:code/:questionNumber` |
@@ -140,13 +136,13 @@ Backend chia thành `routes/`, `controllers/`, `services/`, `models/`, `middlewa
 | Sửa câu hỏi | `PUT /api/exams/:code/questions/:questionNumber` |
 | Tiến độ | `POST /progress/save`, `GET /progress/load/:examId`, `GET /progress/all` |
 | Làm bài | `POST /progress/answer`, `/progress/training-mark`, `/progress/submit`, `/progress/reset` |
+| Báo cáo câu hỏi | `POST /report` (cần đăng nhập), `GET /api/exams/:code/reports`, `PUT /api/exams/:code/reports/:reportId` (chủ đề thi) |
 | Lịch sử/thống kê | `GET /progress/history`, `/progress/history/:examId`, `/progress/stats/:examId`, `/progress/completed-exam-ids`, `/progress/daily-tracking` |
-| Báo cáo | `POST /report` |
 
 Các API yêu cầu xác thực sử dụng header `Authorization: Bearer <token>`. Quyền đọc đề riêng tư và quyền sửa/xóa được kiểm tra ở backend.
 
 - Danh sách câu hỏi nhận `page` từ 1 đến 1.000 và `limit` từ 1 đến 100 (mặc định 100). Giao diện tải từng trang và chỉ hiển thị khi các trang cùng phiên bản đề.
-- `POST /report` nhận JSON tối đa 4 KiB. Mỗi địa chỉ IP kết nối trực tiếp được gửi tối đa 5 lượt/phút, tổng cộng 30 lượt/phút mỗi process. Khi đứng sau reverse proxy, đặt `TRUST_PROXY` bằng số proxy tin cậy (1–5) để mỗi người dùng có giới hạn riêng; để trống thì người dùng qua cùng proxy chia sẻ giới hạn 5 lượt/phút. Không đặt `TRUST_PROXY` khi API nhận kết nối trực tiếp từ client, vì client có thể giả mạo `X-Forwarded-For`. Backend tự xác định tài khoản nếu có token hợp lệ và tạo liên kết câu hỏi.
+- `POST /report` cần đăng nhập, JSON tối đa 4 KiB; lưu vào collection `questionreports` của MongoDB. Giới hạn 5 lần/phút mỗi user và 30 lần/phút tổng (bộ đếm dùng chung trong MongoDB; MongoDB lỗi thì trả 503). Mỗi user có tối đa một report đang mở cho mỗi câu (gửi lại sẽ cập nhật) và tối đa 50 report đang mở; report đang mở hết hạn sau 180 ngày. Chủ đề thi xem và đánh dấu đã xử lý trong trang quản lý đề (người không phải chủ nhận 404); `GET /api/exams/me/created` trả thêm `openReportCount` để hiển thị số report chưa xử lý trên nút "Báo cáo", và `GET /api/exams/me/report-summary` trả tổng số report chưa xử lý trên mọi đề của mình để hiển thị cạnh mục "Manage Exams" trong menu người dùng; người báo cáo khác được ẩn danh. Report đã xử lý tự xóa sau 90 ngày và bị xóa cùng đề thi.
 - Lỗi API trả về mã 4xx kèm trường `error` (dữ liệu không hợp lệ: 400, trùng mã đề: 409), không trả 200 kèm `success: false`. `link` của câu hỏi chỉ nhận URL http(s); `limit` của lịch sử nhận số nguyên 1–100; `code` khi tạo đề gồm 1–128 chữ, số, `.`, `_` hoặc `-`, bắt đầu bằng chữ hoặc số.
 - Tạo đề kèm câu hỏi, sửa câu hỏi và xóa đề yêu cầu MongoDB hỗ trợ transaction. [Cấu hình replica set cục bộ](docs/audit/sec-07-exam-mutations.md).
 
@@ -242,7 +238,7 @@ Chạy từng nhóm lệnh trong thư mục tương ứng:
 | Go downloader | `go build ./cmd`, `go test ./...` |
 | Python (từ gốc repo) | `python -m unittest discover -s batch/tests` |
 
-Frontend dùng Vitest, jsdom và Testing Library; backend dùng `node:test`; Go dùng `*_test.go`; Python dùng `unittest`. Các kiểm thử backend hiện dùng database giả lập; cần xác minh MongoDB, Google OAuth và Google Sheets trên staging khi thay đổi các tích hợp này.
+Frontend dùng Vitest, jsdom và Testing Library; backend dùng `node:test`; Go dùng `*_test.go`; Python dùng `unittest`. Các kiểm thử backend hiện dùng database giả lập; cần xác minh MongoDB và Google OAuth trên staging khi thay đổi các tích hợp này.
 
 ## Triển khai
 

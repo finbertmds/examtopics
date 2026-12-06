@@ -1,3 +1,5 @@
+> Cập nhật 2026-12-06: Google Sheets đã bị gỡ; `POST /report` cần đăng nhập và lưu vào MongoDB (thêm 2 route chủ đề thi xem/đánh dấu report). `/health/readiness` chỉ ping MongoDB. Phần dưới giữ nguyên kiểm kê ban đầu.
+
 Rà soát tĩnh 34 route đang mount trong examtopics-backend. Chưa chạy test hoặc truy cập AWS/Atlas. Đường dẫn bên dưới đã cộng prefix mount; OPTIONS, HEAD, 404 và lỗi gateway cũng phải nằm trong nghiệm thu.
 
 # Auth — 7 route
@@ -74,7 +76,7 @@ Nguồn: routes/reportRoutes.js:11–35; controllers/reportController.js:6–43;
 
 - Import/export: giữ khả năng import 25 MB bằng S3 private/job/worker và transaction; export lớn dùng snapshot nhất quán và authenticated chunk requests, frontend ghép giữ schema/filename. Đây là đề xuất trong brief chờ duyệt cùng kế hoạch; gate M0 tối đa và adapter bytes bắt buộc trước cutover.
 
-- Network: đã chốt Atlas M0 AWS Tokyo và giữ public access 0.0.0.0/0 hiện có; Lambda không gắn customer VPC, kết nối trực tiếp qua TLS/database authentication. Không thêm NAT/EC2/EIP. Chưa kiểm tra account/allowlist live; staging/production giữ credentials và dữ liệu tách biệt.
+- Network: đã chốt Atlas M0 AWS Tokyo (giai đoạn đầu; Lambda ở Sydney, có thể chuyển database sang Sydney sau) và giữ public access 0.0.0.0/0 hiện có; Lambda không gắn customer VPC, kết nối trực tiếp qua TLS/database authentication. Không thêm NAT/EC2/EIP. Chưa kiểm tra account/allowlist live; staging/production giữ credentials và dữ liệu tách biệt.
 
 - Cache: đã chốt nội dung mới ngay ở request sau commit. Đề xuất cache questions nội bộ theo ObjectId/revision/query, mỗi request kiểm tra quyền và revision hiện hành; API dynamic no-store, không shared CDN response cache. Kiểm chứng race và delete/recreate; cache không thay kiểm tra session/owner.
 

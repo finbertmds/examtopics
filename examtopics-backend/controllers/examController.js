@@ -1,4 +1,5 @@
 const examService = require('../services/examService');
+const reportService = require('../services/reportService');
 const { validateCreatePayload, validateUpdatePayload } = require('../utils/examPayload');
 
 const exportFilename = (code) => `${String(code).replace(/[^a-z0-9._-]/gi, '_')}.json`;
@@ -28,7 +29,12 @@ class ExamController {
       const userId = req.user.userId;
       if (!userId) return res.status(401).json({ success: false, error: 'Unauthorized' });
       const exams = await examService.getMyExams(userId);
-      res.json({ success: true, count: exams.length, exams });
+      const openReports = await reportService.countOpenReports(exams.map((exam) => exam._id));
+      const withCounts = exams.map((exam) => ({
+        ...(typeof exam.toJSON === 'function' ? exam.toJSON() : exam),
+        openReportCount: openReports.get(String(exam._id)) ?? 0,
+      }));
+      res.json({ success: true, count: withCounts.length, exams: withCounts });
     } catch (error) {
       next(error);
     }

@@ -24,7 +24,7 @@ No Critical issue was confirmed.
 | AUD-M4 | Medium | The backend image is tagged only `:latest`, so rollback and audit rely on Render history. | `.github/workflows/deploy-backend.yml:37` | Add a commit-SHA tag. |
 | AUD-M5 | Medium | Migration scripts act on any configured `MONGO_URI` with no target guard. `migrate:samples` deletes and recreates exams. | `examtopics-backend/package.json` scripts; `README.md:159` | Add a confirmation guard on the target database. Claude settings deny `npm run migrate:*`. |
 | AUD-L1 | Low | Config drift: `CORS_ORIGIN` is unused, `GOOGLE_CALLBACK_URL` is missing from `env.example`, and production URLs are hardcoded. | `examtopics-backend/env.example`; `index.js:26`; `services/authService.js:22` | Align `env.example` and make the URLs configurable before AWS staging. |
-| AUD-L2 | Low | The report rate limit is keyed on the socket peer, so users behind the Render proxy share one limit (documented in the README). | `routes/reportRoutes.js:20`; `README.md:143` | Use a proxy-aware client key once the proxy topology is known. |
+| AUD-L2 | ~~Low~~ **Closed** | The report rate limit was keyed on the socket peer, so users behind the Render proxy shared one limit. **Closed 2026-12-06:** `POST /report` now requires sign-in and is limited per verified user ID (5/min) and in total (30/min) with counters shared in MongoDB. | `routes/reportRoutes.js` | None. |
 | AUD-L3 | Low | The repository configures no CSP or security headers for the frontend. | `examtopics-practice/public/_redirects` | Set a CSP at the host (Render / CloudFront response headers). |
 | AUD-L4 | Low | Unused dependency `express-session`. | `examtopics-backend/package.json` | Remove it after a test run. |
 
