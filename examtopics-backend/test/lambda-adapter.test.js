@@ -93,6 +93,8 @@ test('CORS preflight allows only the configured frontend origin', async () => {
   assert.equal(allowed.statusCode, 204);
   assert.equal(allowed.headers['access-control-allow-origin'], ORIGIN);
   assert.equal(allowed.headers['access-control-allow-credentials'], 'true');
+  // Cached preflights keep page loads within the gateway burst limit.
+  assert.equal(allowed.headers['access-control-max-age'], '600');
 
   const denied = await invoke({
     method: 'OPTIONS',

@@ -37,7 +37,11 @@ function createApp({ beforeRoutes } = {}) {
     methods: ['GET', 'POST', 'PUT', 'DELETE'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-ExamTopics-Session'],
     exposedHeaders: ['X-Request-Id'],
-    credentials: true
+    credentials: true,
+    // Let browsers reuse a preflight for 10 minutes. Without it every
+    // authenticated request costs a second OPTIONS call, which alone exhausts
+    // the staging HTTP API burst limit on page load (gateway 429 without CORS).
+    maxAge: 600
   }));
   if (beforeRoutes) app.use(beforeRoutes);
   // Initialize passport
