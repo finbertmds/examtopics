@@ -107,10 +107,10 @@ jobs:
           python3 deploy/codebuild/package_backend.py "$RUNNER_TEMP/release/backend.zip"
       - name: Build frontend
         if: env.DEPLOY_FRONTEND == 'true'
-        # Public build-time values: repository variables (not environment secrets).
+        # Public build-time values: staging-specific repository variables.
         env:
-          REACT_APP_BACKEND_URL: ${{ vars.REACT_APP_BACKEND_URL }}
-          REACT_APP_FRONTEND_URL: ${{ vars.REACT_APP_FRONTEND_URL }}
+          REACT_APP_BACKEND_URL: ${{ vars.STAGING_REACT_APP_BACKEND_URL }}
+          REACT_APP_FRONTEND_URL: ${{ vars.STAGING_REACT_APP_FRONTEND_URL }}
         run: |
           python3 deploy/github/staging.py check-urls
           (cd examtopics-practice && npm ci && npm run build)
@@ -204,7 +204,7 @@ jobs:
           API_FUNCTION_NAME: ${{ vars.API_FUNCTION_NAME }}
           WORKER_FUNCTION_NAME: ${{ vars.WORKER_FUNCTION_NAME }}
           API_READINESS_URL: ${{ vars.API_READINESS_URL }}
-          REACT_APP_BACKEND_URL: ${{ vars.REACT_APP_BACKEND_URL }}
+          REACT_APP_BACKEND_URL: ${{ vars.STAGING_REACT_APP_BACKEND_URL }}
         # On any failure the aliases roll back and the frontend is not published.
         run: |
           [ -n "$AWS_SESSION_TOKEN" ] || unset AWS_SESSION_TOKEN

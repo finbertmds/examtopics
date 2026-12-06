@@ -159,6 +159,17 @@ class FrontendTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_build_and_readiness_use_staging_repository_urls(self):
+        text = (ROOT / '.github/workflows/deploy-staging.yml').read_text()
+        build, deploy = text.split('\n  build:\n', 1)[1].split('\n  deploy:\n', 1)
+        backend = 'REACT_APP_BACKEND_URL: ${{ vars.STAGING_REACT_APP_BACKEND_URL }}'
+        frontend = 'REACT_APP_FRONTEND_URL: ${{ vars.STAGING_REACT_APP_FRONTEND_URL }}'
+        self.assertIn(backend, build)
+        self.assertIn(frontend, build)
+        self.assertIn(backend, deploy)
+        self.assertNotIn('${{ vars.REACT_APP_', text)
+        self.assertNotIn('${{ vars.PRODUCTION_', text)
+
     def test_deploy_policy_is_scoped_and_denies_account_changes(self):
         policy = json.loads((ROOT / 'deploy/github/iam/deploy-user-policy.json').read_text())
         allowed = {action for statement in policy['Statement'] if statement['Effect'] == 'Allow'

@@ -54,12 +54,16 @@ Vào **Settings → Environments → New environment** và đặt tên `staging`
 
 Đặt các secret này ở **Environment**, không đặt ở *Repository secrets*. Như vậy chỉ job `deploy` chạy trên `develop` đọc được chúng.
 
-**Repository variables** (*Settings → Secrets and variables → Actions → Variables*). Đây là giá trị công khai (được nhúng vào bundle frontend), dùng ở job build vốn không có environment:
+**Repository variables** (*Settings → Secrets and variables → Actions → Variables*). Đây là giá trị công khai (được nhúng vào bundle frontend), dùng ở job build vốn không có environment. Dùng tiền tố `STAGING_` để tránh dùng nhầm cấu hình khi repository build cả staging và production:
 
 | Variable | Giá trị |
 | --- | --- |
-| `REACT_APP_BACKEND_URL` | `api_url`, ví dụ `https://staging.api.examtopics.finbert.ngo` |
-| `REACT_APP_FRONTEND_URL` | `frontend_url` |
+| `STAGING_REACT_APP_BACKEND_URL` | `api_url`, ví dụ `https://staging.api.examtopics.finbert.ngo` |
+| `STAGING_REACT_APP_FRONTEND_URL` | `frontend_url` |
+
+Workflow ánh xạ hai biến này thành `REACT_APP_BACKEND_URL` và `REACT_APP_FRONTEND_URL` khi build; bước kiểm tra readiness backend cũng dùng cùng URL backend staging. Nếu đã tạo repository variables với tên cũ, cần tạo hai biến `STAGING_*` ở trên trước lần chạy workflow tiếp theo; workflow không dùng tên cũ làm giá trị dự phòng.
+
+Không chuyển hai biến này vào Environment `staging`: job `build` không khai báo environment nên không đọc được chúng. Giữ AWS secrets trong Environment `staging`, chỉ job `deploy` sử dụng. Nếu sau này build production bằng GitHub Actions, dùng repository variables riêng với tiền tố `PRODUCTION_` và ánh xạ tương tự. Hiện frontend production được build trên Render, nên cấu hình build production vẫn đặt tại Render.
 
 **Environment variables** của `staging` (lấy từ `terraform output`):
 
@@ -69,7 +73,7 @@ Vào **Settings → Environments → New environment** và đặt tên `staging`
 | `AWS_REGION` | `ap-southeast-2` (giá trị khác sẽ bị từ chối) |
 | `API_FUNCTION_NAME` | `lambda_function_names.api` |
 | `WORKER_FUNCTION_NAME` | `lambda_function_names.worker` |
-| `API_READINESS_URL` | `<api_url>/health/readiness`, cùng host với `REACT_APP_BACKEND_URL` và host phải bắt đầu bằng `staging.` |
+| `API_READINESS_URL` | `<api_url>/health/readiness`, cùng host với repository variable `STAGING_REACT_APP_BACKEND_URL` và host phải bắt đầu bằng `staging.` |
 | `FRONTEND_BUCKET` | `frontend_bucket` |
 | `AWS_EXPECTED_MONTHLY_USD` | Dự toán tháng đã review (lớn hơn 0 và không quá 20), ví dụ `4.75` |
 
