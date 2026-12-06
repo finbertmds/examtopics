@@ -88,7 +88,7 @@ def check_readiness(url, attempts=12, delay=5):
 
     Redirects are not followed: only a direct 200 from the staging host counts.
     """
-    from urllib.error import URLError
+    from urllib.error import HTTPError, URLError
     from urllib.request import HTTPRedirectHandler, build_opener
 
     class NoRedirect(HTTPRedirectHandler):
@@ -96,15 +96,22 @@ def check_readiness(url, attempts=12, delay=5):
             return None
 
     opener = build_opener(NoRedirect)
-    for _ in range(attempts):
+    outcome = 'no attempts'
+    for attempt in range(1, attempts + 1):
         try:
             with opener.open(url, timeout=10) as response:
                 if response.status == 200:
                     return
+                outcome = f'HTTP {response.status}'
+        except HTTPError as error:
+            outcome = f'HTTP {error.code}'
+            error.close()
         except (URLError, OSError):
-            pass  # HTTPError (503 while the database connects, or 3xx) is a URLError.
+            outcome = 'connection error (DNS, TLS, timeout or transport)'
+        # Never include response bodies, headers, URLs or raw exception details.
+        print(f'API readiness attempt {attempt}/{attempts}: {outcome}', flush=True)
         time.sleep(delay)
-    raise RuntimeError('API readiness check failed')
+    raise RuntimeError(f'API readiness check failed: {outcome}')
 
 
 def deploy_lambda(package, env=None):

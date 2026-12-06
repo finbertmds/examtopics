@@ -1,4 +1,6 @@
+import contextlib
 import copy
+import io
 import importlib.util
 from pathlib import Path
 import unittest
@@ -220,6 +222,23 @@ class DeploymentTests(unittest.TestCase):
         handler = build.call_args.args[0]
         self.assertTrue(issubclass(handler, HTTPRedirectHandler))
         self.assertIsNone(handler().redirect_request(None, None, 302, 'Found', {}, 'https://elsewhere'))
+
+    def test_readiness_diagnostics_report_status_without_sensitive_details(self):
+        from urllib.error import HTTPError, URLError
+        for error, expected in [
+                (HTTPError('https://sensitive-fixture', 503, 'sensitive-fixture', {}, None), 'HTTP 503'),
+                (HTTPError('https://sensitive-fixture', 302, 'sensitive-fixture', {}, None), 'HTTP 302'),
+                (URLError('sensitive-fixture'), 'connection error'),
+                (OSError('sensitive-fixture'), 'connection error')]:
+            with self.subTest(expected=expected), \
+                    patch('urllib.request.build_opener') as build, \
+                    patch.object(deploy.time, 'sleep'), contextlib.redirect_stdout(io.StringIO()) as out:
+                build.return_value.open.side_effect = error
+                with self.assertRaisesRegex(RuntimeError, expected) as caught:
+                    deploy.check_readiness('https://staging.api.example.com/health/readiness', attempts=2)
+                displayed = out.getvalue() + ''.join(traceback.format_exception(caught.exception))
+                self.assertIn(f'API readiness attempt 2/2: {expected}', displayed)
+                self.assertNotIn('sensitive-fixture', displayed)
 
     def test_a_failed_rollback_still_rolls_back_the_rest_and_keeps_the_cause(self):
         calls = []
