@@ -234,7 +234,7 @@ Chuẩn bị:
 1. Tạo Cloudflare API token, quyền **Zone → DNS → Edit**, chỉ cho zone `finbert.ngo`. Token sửa được mọi record trong zone, nên chỉ giữ ở máy operator.
 2. Mỗi lần plan/apply, nhập token vào shell, không ghi vào file:
    ```bash
-   read -r -s -p 'Cloudflare API token: ' CLOUDFLARE_API_TOKEN; printf '\n'; export CLOUDFLARE_API_TOKEN
+   [[ -n ${CLOUDFLARE_API_TOKEN:-} ]] || read -r -p 'Cloudflare API token: ' CLOUDFLARE_API_TOKEN
    ```
 3. Kiểm tra zone trước plan lần đầu:
    - Còn record cũ của `staging.examtopics` hoặc `staging.api.examtopics` (CNAME, A, AAAA) thì xóa (thay đổi DNS cần duyệt riêng) hoặc import vào Terraform. Cloudflare không cho tạo trùng.
@@ -441,7 +441,7 @@ Lệnh chỉ in `VersionId`, không in secret. Gán `SECRET_VERSION_ID` bằng g
 
 ## 7. Build một release sạch trên máy local
 
-Dùng mục này khi release thủ công; CodeBuild (mục 13.1) làm các bước tương đương. Cần Node đúng manifest, source commit đã review và các offline gates phù hợp đã đạt. Kiểm tra script/test trước khi chạy; không chạy migrations hoặc `test:oauth` vào DB thật. Không cần Docker.
+Dùng mục này khi release thủ công; GitHub Actions (mục 13.1) làm các bước tương đương. Cần Node đúng manifest, source commit đã review và các offline gates phù hợp đã đạt. Kiểm tra script/test trước khi chạy; không chạy migrations hoặc `test:oauth` vào DB thật. Không cần Docker.
 
 Trong **cùng terminal local** đang có outputs:
 
@@ -455,13 +455,20 @@ RELEASE="${REVIEWED_COMMIT}-$(date -u +%Y%m%dT%H%M%SZ)"
 RELEASE_DIR="$(mktemp -d "${RELEASE_STORE}/release.XXXXXX")"
 git archive "${REVIEWED_COMMIT}" examtopics-backend examtopics-practice deploy/codebuild |
   tar -x -C "${RELEASE_DIR}"
+# package_backend.py lấy danh sách file bằng git ls-files; archive không có .git,
+# nên đánh index đúng nội dung commit vừa giải nén (không commit, không remote).
+git -C "${RELEASE_DIR}" init -q
+git -C "${RELEASE_DIR}" add -A
+echo "RELEASE_DIR=${RELEASE_DIR}"
+save_deploy_context local   # lưu RELEASE_DIR để terminal mới dùng lại (mục 2.2)
 ```
 
-Archive chỉ lấy source tracked của commit, không lấy các thay đổi chưa commit. Review để không có secrets trong commit; source frontend chỉ được chứa dữ liệu public phù hợp. Nhớ giữ release artifacts/record bên ngoài vùng bị dọn tự động, theo chính sách storage riêng.
+Archive chỉ lấy source tracked của commit, không lấy các thay đổi chưa commit. **Các khối sau phải chạy trong cùng terminal** (hoặc `source` lại context ở mục 2.2). Nếu `RELEASE_DIR` rỗng, các lệnh sẽ ghi nhầm vào `/` và lỗi `Read-only file system`; tìm lại thư mục đã tạo bằng `ls -d "${RELEASE_STORE}"/release.*` rồi gán `RELEASE_DIR` bằng đường dẫn đó. Review để không có secrets trong commit; source frontend chỉ được chứa dữ liệu public phù hợp. Nhớ giữ release artifacts/record bên ngoài vùng bị dọn tự động, theo chính sách storage riêng.
 
 ```bash
 (
   set -euo pipefail
+  : "${RELEASE_DIR:?RELEASE_DIR rỗng: chạy lại khối tạo release ở trên}" "${API_URL:?}" "${FRONTEND_URL:?}"
   cd "${RELEASE_DIR}/examtopics-backend"
   npm ci
   npm test
@@ -470,7 +477,7 @@ Archive chỉ lấy source tracked của commit, không lấy các thay đổi c
   npm test
   REACT_APP_BACKEND_URL="${API_URL}" \
   REACT_APP_FRONTEND_URL="${FRONTEND_URL}" npm run build
-  rg --quiet --fixed-strings "${API_URL}" build/assets
+  grep -rqF "${API_URL}" build/assets
   cd "${RELEASE_DIR}"
   python3 deploy/codebuild/package_backend.py "${RELEASE_DIR}/examtopics-backend-lambda.zip"
 )
@@ -482,6 +489,7 @@ Gán `PACKAGE_SHA256` từ dòng `lambda_package_sha256` mà script in ra và l�
 Tạo manifest hashes cho frontend artifact, lưu cùng release directory riêng:
 
 ```bash
+: "${RELEASE_DIR:?RELEASE_DIR rỗng: chạy lại khối tạo release ở đầu mục 7}"
 python3 - "${RELEASE_DIR}/examtopics-practice/build" "${RELEASE_DIR}/frontend-manifest.json" <<'PY'
 from pathlib import Path
 import hashlib
