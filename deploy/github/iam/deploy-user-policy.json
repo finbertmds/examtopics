@@ -1,0 +1,73 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublishLambdaRelease",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:UpdateFunctionCode",
+        "lambda:PublishVersion",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration"
+      ],
+      "Resource": [
+        "arn:aws:lambda:ap-southeast-2:<ACCOUNT_ID>:function:<API_FUNCTION_NAME>",
+        "arn:aws:lambda:ap-southeast-2:<ACCOUNT_ID>:function:<WORKER_FUNCTION_NAME>",
+        "arn:aws:lambda:ap-southeast-2:<ACCOUNT_ID>:function:<API_FUNCTION_NAME>:*",
+        "arn:aws:lambda:ap-southeast-2:<ACCOUNT_ID>:function:<WORKER_FUNCTION_NAME>:*"
+      ]
+    },
+    {
+      "Sid": "MoveLiveAlias",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetAlias",
+        "lambda:UpdateAlias"
+      ],
+      "Resource": [
+        "arn:aws:lambda:ap-southeast-2:<ACCOUNT_ID>:function:<API_FUNCTION_NAME>:live",
+        "arn:aws:lambda:ap-southeast-2:<ACCOUNT_ID>:function:<WORKER_FUNCTION_NAME>:live"
+      ]
+    },
+    {
+      "Sid": "FrontendMetadata",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:ListBucketVersions",
+        "s3:GetBucketVersioning"
+      ],
+      "Resource": "arn:aws:s3:::<FRONTEND_BUCKET>"
+    },
+    {
+      "Sid": "PublishFrontend",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Resource": "arn:aws:s3:::<FRONTEND_BUCKET>/*"
+    },
+    {
+      "Sid": "CostGuardReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "freetier:GetAccountPlanState",
+        "ce:GetCostAndUsage"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "DenyAccountAndIdentityChanges",
+      "Effect": "Deny",
+      "Action": [
+        "freetier:UpgradeAccountPlan",
+        "iam:*",
+        "organizations:*",
+        "account:*",
+        "sts:AssumeRole"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

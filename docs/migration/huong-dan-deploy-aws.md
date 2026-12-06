@@ -35,7 +35,7 @@ Không paste toàn bộ tài liệu vào terminal. Chạy từng khối, đọc 
 | Nơi chạy | Công việc |
 | --- | --- |
 | Máy local, ví dụ Mac | Terraform, build/test source, đóng gói ZIP Lambda, publish Lambda version và S3 khi chạy thủ công |
-| Cloudflare Console | DNS validation hai chứng chỉ ACM; CNAME frontend và CNAME API (DNS only) |
+| Cloudflare Console | Tạo/thu hồi API token có hạn dùng (Zone → DNS, chỉ zone `finbert.ngo`) và kiểm tra record; bốn record staging do Terraform tạo |
 | Atlas và Google Cloud Console | Database/user/allowlist staging; OAuth client |
 | AWS Console | Review tài nguyên, ghi secret value (hoặc CLI ở mục 6), xem Lambda versions/alias, logs, alarms |
 | CodeBuild | Release tự động từ `develop` (mục 13.1) |
@@ -202,21 +202,50 @@ Operator chuẩn bị các input theo schema trong `infra/terraform/staging/vari
 | --- | --- |
 | `staging_account_id` | Account staging 12 chữ số đã xác minh |
 | `staging_domain` | Hostname frontend, ví dụ `staging.example.com`; API tương ứng là `staging.api.example.com` |
-| `frontend_certificate_arn` | ACM **us-east-1** cho hostname frontend (CloudFront) |
-| `api_certificate_arn` | ACM **ap-southeast-2** cho hostname API (custom domain regional của API Gateway) |
+| `cloudflare_zone_id` | Zone ID (32 ký tự hex) của zone `finbert.ngo` trên Cloudflare (*finbert.ngo → Overview → API → Zone ID*) |
 | `lambda_package_path` | Đường dẫn local tới ZIP bootstrap (`.zip`) |
 | `lambda_package_sha256` | SHA-256 base64 (44 ký tự) của ZIP đó |
 | `budget_alert_email` | Tùy chọn; chỉ đặt khi đã duyệt tạo Budget |
 | `api_reserved_concurrency`, `api_throttle_*`, `worker_max_concurrency`, `log_retention_days`, `lambda_runtime` | Có default an toàn; chỉ đổi khi có dự toán và review |
 
-Biến `api_ami_id` **đã bị bỏ**; xóa nó khỏi tfvars riêng nếu còn, nếu không plan sẽ báo biến không được khai báo.
+Các biến `api_ami_id`, `frontend_certificate_arn` và `api_certificate_arn` **đã bị bỏ**: Terraform tự tạo chứng chỉ. Xóa chúng khỏi tfvars riêng nếu còn, nếu không plan sẽ báo biến không được khai báo.
 
-### 4.1. Hai chứng chỉ ACM
+Ví dụ `staging.tfvars` (staging dùng `staging.examtopics.finbert.ngo`; production sau này là `examtopics.finbert.ngo` và stack staging không bao giờ đụng tới):
 
-- **Frontend:** ACM ở **us-east-1**, covers chính xác hostname `staging_domain`, public certificate, export disabled, DNS validation, trạng thái `ISSUED`.
-- **API:** ACM public ở **ap-southeast-2 (Sydney)**, covers chính xác `staging.api.<domain>`, DNS validation, trạng thái `ISSUED`. Chứng chỉ này được cấp **ngoài Terraform**; ARN phải thuộc đúng staging account (validation trong `variables.tf` kiểm tra region và account).
+```hcl
+staging_account_id    = "<12 số account staging>"
+staging_domain        = "staging.examtopics.finbert.ngo"
+cloudflare_zone_id    = "<Zone ID của finbert.ngo>"
+lambda_package_path   = "../../../build/examtopics-backend-lambda.zip"
+lambda_package_sha256 = "<44 ký tự từ package_backend.py>"
+```
 
-Yêu cầu chứng chỉ ACM và thêm CNAME validation vào Cloudflare là thao tác thay đổi cloud/DNS, **cần phê duyệt riêng**. Thêm đúng CNAME AWS cấp vào Cloudflare, **DNS only**, và giữ record để gia hạn tự động. Nếu có CAA, review để cho phép Amazon cấp chứng chỉ. Không dùng chung chứng chỉ frontend cho API vì khác region.
+### 4.1. Chứng chỉ ACM và DNS Cloudflare do Terraform tạo
+
+Terraform (`infra/terraform/staging/dns.tf`) tự làm toàn bộ phần này trong cùng một lần apply:
+
+- ACM **us-east-1** cho `staging.examtopics.finbert.ngo` (CloudFront) và ACM **ap-southeast-2** cho `staging.api.examtopics.finbert.ngo` (API Gateway), xác thực bằng DNS.
+- Hai CNAME xác thực ACM trong zone `finbert.ngo`. Giữ nguyên để chứng chỉ tự gia hạn.
+- CNAME `staging.examtopics` trỏ tới CloudFront và CNAME `staging.api.examtopics` trỏ tới `api_domain_target`.
+- Tất cả để **DNS only** (proxy Cloudflare tắt), TTL Auto. Apply sẽ chờ tới khi hai chứng chỉ ở trạng thái `ISSUED`.
+
+Chuẩn bị:
+
+1. Tạo Cloudflare API token, quyền **Zone → DNS → Edit**, chỉ cho zone `finbert.ngo`. Token sửa được mọi record trong zone, nên chỉ giữ ở máy operator.
+2. Mỗi lần plan/apply, nhập token vào shell, không ghi vào file:
+   ```bash
+   read -r -s -p 'Cloudflare API token: ' CLOUDFLARE_API_TOKEN; printf '\n'; export CLOUDFLARE_API_TOKEN
+   ```
+3. Kiểm tra zone trước plan lần đầu:
+   - Còn record cũ của `staging.examtopics` hoặc `staging.api.examtopics` (CNAME, A, AAAA) thì xóa (thay đổi DNS cần duyệt riêng) hoặc import vào Terraform. Cloudflare không cho tạo trùng.
+   - CNAME xác thực ACM cũ (`_<token>.staging…`): ACM thường cấp lại **đúng tên và giá trị cũ** cho cùng host trong cùng account. Nếu còn, import vào khóa tương ứng thay vì để Terraform tạo trùng:
+     ```bash
+     terraform -chdir="${TF_ROOT}" import -var-file="${TFVARS_FILE}" \
+       'cloudflare_dns_record.certificate_validation["api"]' '<zone_id>/<record_id>'
+     ```
+   - Có CAA thì kiểm tra cho phép Amazon cấp chứng chỉ.
+
+Record production (`examtopics.finbert.ngo`, `api.examtopics.finbert.ngo`), apex, `www` và email không nằm trong stack này. ACM public và Cloudflare DNS không tính phí.
 
 ### 4.2. Build ZIP bootstrap local
 
@@ -263,9 +292,11 @@ terraform -chdir="${TF_ROOT}" show -no-color release.tfplan
 shasum -a 256 "${TF_ROOT}/release.tfplan"
 ```
 
-`staging.tfvars` không tự nạp như `terraform.tfvars`/`*.auto.tfvars`; dùng `-var-file` rõ ràng. Review `+` tạo, `~` sửa, `-` xóa, `-/+` thay thế. Đối chiếu HTTP API/stage throttle/custom domain, hai Lambda + alias `live`, IAM per function, bucket bulk private, SQS + DLQ, secret metadata, log groups, alarms, S3/CloudFront frontend (CSP thêm origin S3 bulk) và dịch vụ tính phí. Không suy ra chi phí từ số resources. Không xóa state để khắc phục lỗi tên trùng.
+`staging.tfvars` không tự nạp như `terraform.tfvars`/`*.auto.tfvars`; dùng `-var-file` rõ ràng. Review `+` tạo, `~` sửa, `-` xóa, `-/+` thay thế. Đối chiếu HTTP API/stage throttle/custom domain, hai Lambda + alias `live`, IAM per function, bucket bulk private, SQS + DLQ, secret metadata, log groups, alarms, S3/CloudFront frontend (CSP thêm origin S3 bulk), hai `aws_acm_certificate` + validation, đúng bốn `cloudflare_dns_record` (hai host staging; tên record xác thực hiện `(known after apply)` và được precondition kiểm tra trước khi ghi) và dịch vụ tính phí. Dừng nếu plan có `~`/`-` trên bất kỳ record Cloudflare nào khác. Không suy ra chi phí từ số resources. Không xóa state để khắc phục lỗi tên trùng.
 
 ### 4.4. Khi chuyển từ staging EC2 cũ: hai giai đoạn
+
+> **Không áp dụng nữa (2026-12-06):** staging EC2 đã bị destroy và state rỗng, nên chỉ cần một saved plan ở mục 4.3. Phần dưới giữ lại để tham khảo. Ngoài ra, record DNS giờ do Terraform quản lý, nên các bước đổi A → CNAME bằng tay bên dưới không còn đúng.
 
 Với state đang chứa staging EC2, một plan đầy đủ sẽ **xóa** EC2 t3.micro, EBS, Elastic IP, VPC/internet gateway/subnet/route table/security group, instance role/profile, ECR repository + lifecycle, secret `/examtopics/staging/api-environment`, alarm `StatusCheckFailed`; và **tạo** các tài nguyên serverless. **Không apply plan đầy đủ đó khi A record `staging.api` còn trỏ tới EIP**: sau khi EIP bị release, hostname API sẽ trỏ tới một IPv4 công cộng mà AWS có thể cấp cho người khác (rủi ro chiếm subdomain, lộ cookie/OAuth callback). Vì `api_domain_target` chỉ có sau khi custom domain được tạo, chia làm hai giai đoạn, mỗi giai đoạn có saved plan, digest, approval report và phê duyệt riêng:
 
@@ -350,8 +381,7 @@ Mỗi dòng dưới là thao tác ngoài AWS có **phạm vi phê duyệt riêng
 
 | Nơi cấu hình | Thiết lập |
 | --- | --- |
-| Cloudflare frontend | CNAME hostname frontend tới `CF_DOMAIN`. DNS only, TTL Auto |
-| Cloudflare API | Đổi record `staging.api.<domain>` từ **A record tới EIP cũ** sang **CNAME tới `API_DOMAIN_TARGET`**, **DNS only** (proxy Cloudflare tắt), TTL Auto, trong cùng một thay đổi DNS được duyệt (Cloudflare không cho A và CNAME cùng tên). Xóa A/AAAA cũ của hostname này. Khi migration từ EC2, làm việc này **trước** apply giai đoạn 2 (mục 4.4), sau khi secret và Atlas đã sẵn sàng. Không sửa apex/production/email records |
+| Cloudflare | Không cần làm tay: Terraform đã tạo CNAME frontend tới `CF_DOMAIN`, CNAME API tới `API_DOMAIN_TARGET` và hai record xác thực ACM (DNS only). Chỉ kiểm tra bằng `dig +short` |
 | Atlas staging | Project/cluster và database riêng hỗ trợ transactions; user giới hạn database staging; TLS SRV connection string, URL-encode password nếu cần. Lambda không có egress IP cố định nên allowlist của **project staging** phải là `0.0.0.0/0` (bảo vệ bằng TLS + xác thực database); **gỡ entry `/32` của EIP cũ** sau khi EC2 đã bị gỡ (giai đoạn 2). Không đụng project/allowlist production |
 | Google OAuth | Web application client staging, redirect URI chính xác `API_URL/auth/google/callback` (không đổi so với trước); frontend origin `FRONTEND_URL`; test users nếu consent đang Testing |
 
@@ -599,7 +629,11 @@ Không chạy Terraform lại nếu chỉ đổi source và hạ tầng không �
 
 Nếu thay schema hoặc ownership data, cần kế hoạch migration, fixture/backup và tương thích riêng. Không chạy `npm run migrate:*`, backend scripts hoặc OAuth test live chỉ vì đang deploy. Không gộp data migration vào một lần publish Lambda.
 
-### 13.1. Tự động deploy `develop` bằng CodeBuild webhook
+### 13.1. Tự động deploy `develop` bằng GitHub Actions
+
+Đường deploy thật: push `develop` (hoặc *Run workflow*) → [`deploy-staging.yml`](../../.github/workflows/deploy-staging.yml) → CI → build ZIP + frontend → kiểm tra account/Free plan/chi phí → Lambda versions + alias `live` → readiness → S3 frontend. Workflow dùng access key của một IAM user hẹp quyền, lưu trong GitHub Environment `staging` (chỉ cho `develop`). Thiết lập IAM user, secrets, variables, rollback và xoay vòng key: [GitHub Actions staging](github-actions-staging.md). Tạo user/key, cấu hình Environment và push đầu tiên đều cần phê duyệt riêng.
+
+### 13.2. (Tham khảo, không chạy) Tự động deploy `develop` bằng CodeBuild webhook
 
 Luồng là **GitHub push develop → CodeBuild → package ZIP → Lambda versions + alias `live` → readiness → S3 frontend**. Không cần IAM OIDC provider, AWS access keys trong GitHub hoặc self-hosted runner. Xem [hướng dẫn cấu hình CodeBuild, GitHub App, IAM và recovery](codebuild-develop.md) trước khi bật webhook.
 
@@ -625,8 +659,10 @@ Test controller offline: `python3 -m unittest discover -s deploy/codebuild -p 't
 
 | Triệu chứng | Nguyên nhân thường gặp | Cách kiểm tra và xử lý |
 | --- | --- | --- |
-| Plan báo `api_ami_id` không được khai báo | tfvars cũ của staging EC2 | Xóa biến đó khỏi tfvars riêng; thêm `api_certificate_arn`, `lambda_package_path`, `lambda_package_sha256` |
-| Validation `api_certificate_arn` lỗi | Chứng chỉ ở us-east-1 hoặc account khác | Dùng ACM Sydney của đúng staging account |
+| Plan báo `api_ami_id` không được khai báo | tfvars cũ của staging EC2 | Xóa biến đó khỏi tfvars riêng; thêm `cloudflare_zone_id`, `lambda_package_path`, `lambda_package_sha256` |
+| Plan báo `frontend_certificate_arn`/`api_certificate_arn` không được khai báo | tfvars cũ từ khi ACM còn tạo tay | Xóa hai biến đó, thêm `cloudflare_zone_id`; Terraform tự tạo chứng chỉ |
+| Cloudflare báo record đã tồn tại (`An A, AAAA, or CNAME record with that host already exists`) | Record cũ của `staging.examtopics`/`staging.api.examtopics` hoặc CNAME xác thực ACM cũ còn trong zone | Xóa record cũ (duyệt DNS riêng) hoặc `terraform import` vào đúng resource (mục 4.1), rồi plan lại |
+| Apply treo ở `aws_acm_certificate_validation` | Record xác thực sai, bị proxy (đám mây cam) hoặc CAA chặn Amazon | Kiểm tra record DNS only và đúng giá trị ACM, kiểm tra CAA |
 | Validation `lambda_package_sha256` lỗi | Dùng hex thay vì base64, hoặc thiếu `=` | Lấy đúng dòng script in ra hoặc `openssl dgst -sha256 -binary … \| base64` |
 | `package_backend.py` từ chối build | Có `.env*`, `*.pem`, `client_secret_*` trong code app, hoặc vượt 50/250 MB | Gỡ file nhạy cảm khỏi source; không nới allowlist để né kiểm tra |
 | Biến rỗng khi mở terminal mới | Biến shell chỉ tồn tại trong session đã đặt | Source context theo mục 2.2 |
@@ -714,12 +750,12 @@ Tài liệu không cho phép agent thực hiện xóa. Mỗi thao tác cloud-cha
 1. Chốt dừng staging, khoảng gián đoạn và retention; bảo toàn release record, frontend artifacts, ZIP đã release, dữ liệu staging cần giữ và backup state trên nơi lưu trữ hạn chế quyền **ngoài bucket sắp xóa**. State, saved plan và secret payload không đưa vào Git/chat/log. Không đọc/in `.env`, `*.tfvars`, `*.tfstate` để làm inventory; người vận hành quản lý chúng riêng. Không tạo snapshot/backup cloud mới nếu chưa có phê duyệt và dự toán riêng.
 2. Với authorized reads, lập bảng từng resource ID/ARN, account, region, chủ sở hữu, có trong Terraform state hay không, có dùng chung không, retention và thao tác xóa. Account dùng cho staging không chứng minh mọi resource trong đó đều dành riêng cho ứng dụng. Kiểm tra cả regional resources (Sydney), CloudFront/IAM global, ACM frontend ở `us-east-1` và ACM API ở `ap-southeast-2`. Nếu staging EC2 cũ chưa từng được thay, inventory cũng gồm EC2/EIP/VPC/ECR.
 3. Ngừng nguồn ghi trước khi xóa storage: tắt webhook CodeBuild staging và các trigger khác đã kiểm kê, ngừng khởi chạy build thủ công; chờ tất cả CodeBuild builds kết thúc. Đợi SQS rỗng hoặc chốt bỏ các job còn lại. Không xóa release lock để “mở đường”.
-4. Ghi lại DNS targets/TTL rồi gỡ đúng frontend CNAME và API CNAME staging (gồm hostname cũ còn tồn tại) theo phê duyệt riêng. Không gỡ ACM validation CNAME trước khi xác định certificate đó sẽ bị xóa và không còn dùng chung. DNS removal không lập tức chặn client còn cache.
+4. Ghi lại DNS targets/TTL. Với cách A, **không** gỡ tay bốn record Terraform quản lý (hai CNAME host, hai CNAME xác thực ACM): destroy plan gỡ chúng trước CloudFront và custom domain. Chỉ gỡ tay record ngoài state (ví dụ hostname cũ thời EC2) theo phê duyệt riêng.
 5. Chọn **một** cách dưới. Nếu state chính xác còn tồn tại, ưu tiên Terraform để giữ quan hệ phụ thuộc. Không trộn manual delete và destroy đồng thời; không tạo state mới hoặc import hàng loạt để thay thế state bị mất.
 
 ### 17.2. Cách A — Terraform với saved destroy plan
 
-Terraform root hiện quản lý HTTP API/stage/route/integration/custom domain/API mapping, access log group, hai Lambda function + alias `live` + log groups + IAM roles, event source mapping SQS, bucket bulk và các cấu hình của nó, SQS queue + DLQ, runtime secret metadata, frontend S3/CloudFront/OAC/function/headers policy, hai CloudWatch alarm và Budget tùy input. Terraform **không tự xóa** hai chứng chỉ ACM, Cloudflare DNS, CodeBuild và các tài nguyên tạo riêng cho pipeline, Atlas hoặc Google; làm tiếp mục 17.4.
+Terraform root hiện quản lý HTTP API/stage/route/integration/custom domain/API mapping, access log group, hai Lambda function + alias `live` + log groups + IAM roles, event source mapping SQS, bucket bulk và các cấu hình của nó, SQS queue + DLQ, runtime secret metadata, frontend S3/CloudFront/OAC/function/headers policy, hai CloudWatch alarm và Budget tùy input. Destroy plan cũng xóa hai chứng chỉ ACM và bốn record Cloudflare staging (kiểm tra plan chỉ chứa đúng các tên staging). Terraform **không tự xóa** CodeBuild và các tài nguyên tạo riêng cho pipeline, Atlas hoặc Google; làm tiếp mục 17.4.
 
 **Trước destroy plan:**
 
@@ -799,9 +835,9 @@ Nếu phát hiện thêm EC2/EIP/VPC/ECR của staging cũ, NAT Gateway, load ba
 | CodeConnections / GitHub App | Xóa connection dedicated khi không còn project dùng; chỉ revoke quyền repo/uninstall GitHub App nếu installation không phục vụ repo/service khác; giữ GitHub CI và Render integration production |
 | Pipeline IAM | Sau khi mọi operation kết thúc: xóa service/monitor/deploy roles và customer-managed policies chỉ dùng staging, inline policies và attachments tương ứng. Giữ planning/deployment/billing identity cần cho cleanup đến cuối, không xóa role đang dùng hoặc role dùng chung |
 | CloudWatch Logs / KMS của pipeline | Export/archive logs cần giữ theo retention được duyệt trước; xóa log group riêng. Chỉ schedule deletion customer-managed KMS key sau khi không còn logs/artifacts/backups cần decrypt và không còn consumer; waiting period **7–30 ngày**. Không xóa key dùng chung; PendingDeletion làm key không dùng được ngay |
-| ACM `us-east-1` (frontend) | Sau khi CloudFront đã xóa và certificate không còn In use, xóa certificate staging đã kiểm kê. Gỡ đúng validation CNAME chỉ khi không được certificate khác dùng; không xóa certificate production hoặc wildcard dùng chung |
-| ACM `ap-southeast-2` (API) | Sau khi custom domain API đã xóa và certificate không còn In use, xóa certificate `staging.api.<domain>`; gỡ validation CNAME tương ứng nếu không dùng chung |
-| DNS | Gỡ đúng frontend CNAME và API CNAME staging cũ và mới đã kiểm kê; kiểm tra cả A/AAAA/CNAME còn sót từ thời EC2. Không xóa zone, nameservers, apex, production hay email records |
+| ACM `us-east-1` (frontend) | Chỉ khi không có trong state (cách B hoặc còn sót từ lần trước): Sau khi CloudFront đã xóa và certificate không còn In use, xóa certificate staging đã kiểm kê. Gỡ đúng validation CNAME chỉ khi không được certificate khác dùng; không xóa certificate production hoặc wildcard dùng chung |
+| ACM `ap-southeast-2` (API) | Chỉ khi không có trong state (cách B hoặc còn sót từ lần trước): Sau khi custom domain API đã xóa và certificate không còn In use, xóa certificate `staging.api.<domain>`; gỡ validation CNAME tương ứng nếu không dùng chung |
+| DNS | Chỉ khi không có trong state (cách B hoặc còn sót từ lần trước): Gỡ đúng frontend CNAME và API CNAME staging cũ và mới đã kiểm kê; kiểm tra cả A/AAAA/CNAME còn sót từ thời EC2. Không xóa zone, nameservers, apex, production hay email records |
 | Atlas | Gỡ allowlist `0.0.0.0/0` của **project staging** (và `/32` cũ nếu còn) khi không còn consumer. Xóa database user/database/cluster/project **chỉ khi dành riêng staging**, đã backup và có phê duyệt riêng; nếu cluster shared thì chỉ dọn phần staging, giữ production |
 | Google OAuth | Xóa staging redirect URIs/origins; chỉ xóa client/keys khi dành riêng staging và không còn consumer. Giữ dữ liệu cần retention; không disable API hoặc xóa Google Cloud project dùng chung |
 | Các tài nguyên từng tạo thêm | Kiểm kê tài nguyên EC2 staging cũ (instance, EIP, EBS/snapshots, AMIs, VPC, ECR, SSM documents), log exports, S3 replication/log buckets, extra regions hoặc tài nguyên của các lần thử trước; xử lý retention và phê duyệt từng target, không chạy script xóa toàn account |

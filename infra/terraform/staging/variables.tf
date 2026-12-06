@@ -1,13 +1,3 @@
-variable "api_certificate_arn" {
-  description = "ARN of the issued ap-southeast-2 ACM public certificate covering the staging API host (staging.api.<domain>) in the staging account."
-  type        = string
-
-  validation {
-    condition     = can(regex("^arn:aws:acm:ap-southeast-2:${var.staging_account_id}:certificate/[0-9a-f-]+$", var.api_certificate_arn))
-    error_message = "Use a regional ACM certificate in ap-southeast-2 owned by the approved staging account."
-  }
-}
-
 variable "budget_alert_email" {
   description = "AWS Budgets notification address. Null leaves budget creation outside this plan."
   type        = string
@@ -16,16 +6,6 @@ variable "budget_alert_email" {
   validation {
     condition     = var.budget_alert_email == null || can(regex("^[^@ ]+@[^@ ]+[.][^@ ]+$", var.budget_alert_email))
     error_message = "Supply a notification email address or leave it null."
-  }
-}
-
-variable "frontend_certificate_arn" {
-  description = "ARN of the issued us-east-1 ACM public certificate covering the staging_domain frontend hostname in the staging account."
-  type        = string
-
-  validation {
-    condition     = can(regex("^arn:aws:acm:us-east-1:${var.staging_account_id}:certificate/[0-9a-f-]+$", var.frontend_certificate_arn))
-    error_message = "Use an ACM certificate in us-east-1 owned by the approved staging account."
   }
 }
 
@@ -49,8 +29,18 @@ variable "staging_domain" {
   }
 }
 
+variable "cloudflare_zone_id" {
+  description = "Zone ID (32 hex characters) of the Cloudflare zone that holds staging_domain, such as finbert.ngo. Terraform adds only the staging certificate-validation and host records to it."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-f0-9]{32}$", var.cloudflare_zone_id))
+    error_message = "Use the 32-character hexadecimal Zone ID from Cloudflare, not the account ID or the domain name."
+  }
+}
+
 variable "lambda_package_path" {
-  description = "Local path to the reviewed bootstrap backend ZIP from deploy/codebuild/package_backend.py (one package, two handlers). Used only when the functions are created; CodeBuild owns later releases."
+  description = "Local path to the reviewed bootstrap backend ZIP from deploy/codebuild/package_backend.py (one package, two handlers). Used only when the functions are created; the GitHub Actions staging workflow owns later releases."
   type        = string
 
   validation {

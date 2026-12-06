@@ -1,13 +1,18 @@
 # Offline only: mock provider, plan command. No AWS credentials or calls.
 mock_provider "aws" {}
 
+mock_provider "aws" {
+  alias = "us_east_1"
+}
+
+mock_provider "cloudflare" {}
+
 variables {
-  staging_account_id       = "123456789012"
-  staging_domain           = "staging.example.com"
-  frontend_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
-  api_certificate_arn      = "arn:aws:acm:ap-southeast-2:123456789012:certificate/66666666-7777-8888-9999-000000000000"
-  lambda_package_path      = "build/fixture.zip"
-  lambda_package_sha256    = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+  staging_account_id    = "123456789012"
+  staging_domain        = "staging.example.com"
+  cloudflare_zone_id    = "0123456789abcdef0123456789abcdef"
+  lambda_package_path   = "build/fixture.zip"
+  lambda_package_sha256 = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
 }
 
 run "serverless_defaults" {
@@ -209,7 +214,7 @@ run "serverless_defaults" {
       aws_apigatewayv2_domain_name.api.domain_name == "staging.api.example.com" &&
       aws_apigatewayv2_domain_name.api.domain_name_configuration[0].endpoint_type == "REGIONAL" &&
       aws_apigatewayv2_domain_name.api.domain_name_configuration[0].security_policy == "TLS_1_2" &&
-      aws_apigatewayv2_domain_name.api.domain_name_configuration[0].certificate_arn == "arn:aws:acm:ap-southeast-2:123456789012:certificate/66666666-7777-8888-9999-000000000000" &&
+      aws_acm_certificate.api.domain_name == "staging.api.example.com" &&
       output.api_url == "https://staging.api.example.com" &&
       output.google_callback_url == "https://staging.api.example.com/auth/google/callback"
     )
@@ -235,16 +240,6 @@ run "serverless_defaults" {
   }
 }
 
-run "rejects_cross_account_api_certificate" {
-  command = plan
-
-  variables {
-    api_certificate_arn = "arn:aws:acm:ap-southeast-2:999999999999:certificate/66666666-7777-8888-9999-000000000000"
-  }
-
-  expect_failures = [var.api_certificate_arn]
-}
-
 run "reserved_concurrency_when_set" {
   command = plan
 
@@ -262,7 +257,6 @@ run "rejects_insecure_or_unbounded_inputs" {
   command = plan
 
   variables {
-    api_certificate_arn      = "arn:aws:acm:us-east-1:123456789012:certificate/66666666-7777-8888-9999-000000000000"
     lambda_package_sha256    = "not-a-digest"
     api_reserved_concurrency = 100
     worker_max_concurrency   = 10
@@ -272,7 +266,6 @@ run "rejects_insecure_or_unbounded_inputs" {
   }
 
   expect_failures = [
-    var.api_certificate_arn,
     var.lambda_package_sha256,
     var.api_reserved_concurrency,
     var.worker_max_concurrency,

@@ -58,13 +58,13 @@ resource "aws_apigatewayv2_stage" "default" {
 
 # Same host as before (staging.api.<domain>), so the session cookie stays
 # same-site with the frontend and the Google redirect URI does not change.
-# The regional certificate is issued outside Terraform; Cloudflare points the
-# host at api_domain_target with a DNS-only CNAME.
+# Terraform issues the regional certificate and the DNS-only Cloudflare CNAME
+# to api_domain_target (dns.tf).
 resource "aws_apigatewayv2_domain_name" "api" {
   domain_name = local.api_host
 
   domain_name_configuration {
-    certificate_arn = var.api_certificate_arn
+    certificate_arn = aws_acm_certificate_validation.api.certificate_arn
     endpoint_type   = "REGIONAL"
     security_policy = "TLS_1_2"
   }

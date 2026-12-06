@@ -11,6 +11,25 @@ provider "aws" {
   }
 }
 
+# CloudFront only accepts ACM certificates from us-east-1.
+provider "aws" {
+  alias               = "us_east_1"
+  region              = "us-east-1"
+  allowed_account_ids = [var.staging_account_id]
+
+  default_tags {
+    tags = {
+      Environment = "staging"
+      ManagedBy   = "Terraform"
+      Project     = "ExamTopics"
+    }
+  }
+}
+
+# The token comes only from CLOUDFLARE_API_TOKEN (Zone → DNS → Edit on the
+# zone that holds staging_domain); never put it in Terraform files.
+provider "cloudflare" {}
+
 locals {
   region          = "ap-southeast-2"
   name            = "examtopics-staging"

@@ -8,6 +8,7 @@
 |---|---|---|
 | `.github/workflows/deploy.yml` | push to `master` touching `examtopics-practice/**`, or manual dispatch | Calls the Render deploy API for the frontend static site |
 | `.github/workflows/deploy-backend.yml` | push to `master` touching `examtopics-backend/**`, or manual dispatch | Builds `examtopics-backend/` (context limited by `.dockerignore`), pushes `ngovanhuy0241/examtopics-backend:latest` to Docker Hub, then calls the Render deploy API |
+| `.github/workflows/deploy-staging.yml` | push to `develop` touching app/deploy paths, or manual dispatch on `develop` | **AWS staging, not production**: CI, key-free build job, then Lambda alias release and S3 frontend upload with access keys from the `staging` environment ([guide](migration/github-actions-staging.md)) |
 | `.github/workflows/docker.yml` | manual dispatch on `master` only | `go build` + `go test -short`, then pushes `ghcr.io/<owner>/examtopics:latest` (multi-arch) through the `package-release` environment |
 
 Facts and gaps (verified from YAML):
@@ -36,13 +37,14 @@ Secrets (names): `RENDER_API_KEY`, `RENDER_SERVICE_ID`, `RENDER_BACKEND_SERVICE_
 
 Use the `release-readiness` skill (`.claude/skills/release-readiness/`) before any merge to `master`.
 
-## Staging: AWS (CodeBuild automation prepared locally)
+## Staging: AWS (GitHub Actions)
 
-- Source deployment: push `develop` → CodeBuild GitHub webhook/App connection → selective frontend/API build/tests → Lambda ZIP → `update-function-code --publish` → `live` alias → public `/health/readiness` (aliases move back on failure) → S3 frontend publication. Setup and recovery: [CodeBuild develop guide](migration/codebuild-develop.md). No IAM OIDC or AWS access keys in GitHub are required.
-- Buildspec/controller and IAM templates: `deploy/codebuild/`. The private release-control bucket serializes publication and records the last successful source commit. Cloud resources/webhook are not provisioned by these files; live settings, Free-plan availability, credits/spend and first deployment remain NOT VERIFIED.
+- Source deployment: push `develop` (or *Run workflow* on `develop`) → [`.github/workflows/deploy-staging.yml`](../.github/workflows/deploy-staging.yml) → reusable CI → selective Lambda ZIP / frontend build in a job with no secrets (artifacts with SHA-256) → deploy job with no npm/node: hash check, stale-commit check → account, region, Free plan, credits and spend check → `update-function-code --publish` → `live` alias → public `/health/readiness` (aliases move back on failure) → S3 frontend publication. One run at a time (`concurrency: deploy-staging`).
+- Credentials: access keys of a dedicated IAM user ([`deploy/github/iam/deploy-user-policy.json`](../deploy/github/iam/deploy-user-policy.json)) stored only in the GitHub Environment `staging`, limited to `develop`. Setup, rollback and key rotation: [GitHub Actions staging guide](migration/github-actions-staging.md). The IAM user, keys and Environment are not created by these files; first deployment remains NOT VERIFIED.
+- `deploy/codebuild/` is kept for reference only; the workflow reuses its `package_backend.py` and `deploy_support.py`. The CodeBuild project is not run.
 
-- Terraform in `infra/terraform/staging/`, region `ap-southeast-2` (Sydney), `allowed_account_ids` pinned by variable. CloudFront's ACM certificate remains in `us-east-1`:
-  - API Gateway HTTP API (`$default` route, 2 rps / burst 5 throttle, `execute-api` endpoint disabled) on the custom domain `staging.api.<domain>` (REGIONAL, ACM certificate in `ap-southeast-2`, Cloudflare DNS-only CNAME to `api_domain_target`)
+- Terraform in `infra/terraform/staging/`, region `ap-southeast-2` (Sydney), `allowed_account_ids` pinned by variable. CloudFront's ACM certificate remains in `us-east-1`. Terraform also issues both ACM certificates and manages the DNS-only Cloudflare records (two validation CNAMEs, `staging.examtopics` → CloudFront, `staging.api.examtopics` → API Gateway) in the `finbert.ngo` zone with a token from `CLOUDFLARE_API_TOKEN`; production records are never managed there:
+  - API Gateway HTTP API (`$default` route, 2 rps / burst 5 throttle, `execute-api` endpoint disabled) on the custom domain `staging.api.<domain>` (REGIONAL, ACM certificate in `ap-southeast-2`)
   - Two arm64 Lambda functions from one ZIP (`examtopics-staging-api`, `examtopics-staging-bulk-worker`), each with a `live` alias that CodeBuild moves; no VPC, EC2, Elastic IP, ECR or Docker
   - Bulk import: private versioned S3 bucket (one-day lifecycle) and SQS queue with DLQ
   - Secrets Manager runtime secret `/examtopics/staging/runtime` (five JSON keys, value written outside Terraform)

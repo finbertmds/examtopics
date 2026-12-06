@@ -1,8 +1,12 @@
-staging_account_id       = "000000000000"
-staging_domain           = "staging.example.com"
-frontend_certificate_arn = "arn:aws:acm:us-east-1:000000000000:certificate/00000000-0000-0000-0000-000000000000"
-api_certificate_arn      = "arn:aws:acm:ap-southeast-2:000000000000:certificate/00000000-0000-0000-0000-000000000000"
-# Bootstrap package from deploy/codebuild/package_backend.py; CodeBuild owns later releases.
+staging_account_id = "000000000000"
+# Staging frontend host. The API host is derived: staging.api.examtopics.finbert.ngo.
+# Production will later use examtopics.finbert.ngo; this stack never manages that host.
+staging_domain = "staging.examtopics.finbert.ngo"
+# Zone ID of finbert.ngo (Cloudflare → finbert.ngo → Overview → API → Zone ID).
+# The API token is read only from CLOUDFLARE_API_TOKEN (Zone → DNS → Edit on finbert.ngo).
+cloudflare_zone_id = "00000000000000000000000000000000"
+# Bootstrap package from deploy/codebuild/package_backend.py, used only when the functions
+# are created; the GitHub Actions staging workflow owns later releases.
 lambda_package_path   = "../../../build/examtopics-backend-lambda.zip"
 lambda_package_sha256 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 # api_reserved_concurrency = 5   # only once the account concurrency limit allows it

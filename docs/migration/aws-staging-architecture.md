@@ -141,12 +141,12 @@ Hai alarm **không gắn SNS/email action**, chỉ hiển thị trạng thái. B
 | Secrets Manager | Secrets Manager / Sydney | `/examtopics/staging/runtime`, output `runtime_secret_arn` | Terraform chỉ tạo metadata, recovery window 7 ngày; value do operator ghi. Review metadata, không chụp/copy giá trị bí mật |
 | CloudWatch Logs | CloudWatch → Log groups / Sydney | `/aws/lambda/examtopics-staging-api`, `/aws/lambda/examtopics-staging-bulk-worker`, `/aws/apigateway/examtopics-staging` | Retention 7 ngày (input `log_retention_days`) |
 | CloudWatch alarms | CloudWatch → Alarms / Sydney | `examtopics-staging-api-errors`, `examtopics-staging-bulk-dlq` | `AWS/Lambda Errors` của `examtopics-staging-api:live`; DLQ `ApproximateNumberOfMessagesVisible` > 0; không có notification action |
-| ACM API | Certificate Manager / **Sydney** | Certificate cho `staging.api.examtopics.finbert.ngo` | Cấp ngoài Terraform, DNS validation qua Cloudflare, `ISSUED`, In use bởi custom domain |
+| ACM API | Certificate Manager / **Sydney** | Certificate cho `staging.api.examtopics.finbert.ngo` | Terraform tạo (`aws_acm_certificate.api`), DNS validation qua record Cloudflare do Terraform quản lý, `ISSUED`, In use bởi custom domain |
 | S3 frontend | S3, bucket ở Sydney | `examtopics-staging-web-<ACCOUNT_ID>`, output `frontend_bucket` | Block Public Access bật cả 4; versioning; SSE-S3; chỉ CloudFront distribution đúng được GetObject; bắt buộc TLS |
 | CloudFront | CloudFront → Distributions / Global | Alias `staging.examtopics.finbert.ngo`, output `frontend_distribution_id` | Origin là S3 REST regional endpoint, dùng OAC; redirect HTTP→HTTPS; chứng chỉ đúng ARN |
 | Cache và route frontend | CloudFront → Distribution behaviors / Global | Default và `/assets/*`; function `examtopics-staging-frontend-route` | Default dùng CachingDisabled và viewer-request function; `/assets/*` dùng CachingOptimized và compression; cả hai dùng custom headers policy |
 | Headers frontend | CloudFront → Policies / Global | `examtopics-staging-frontend-headers` | CSP Report-Only cho API staging và origin S3 bulk trong `connect-src`, HSTS, frame DENY, nosniff; không hiểu nhầm CSP đã được enforce |
-| ACM frontend | Certificate Manager / **us-east-1** | Certificate cho `staging.examtopics.finbert.ngo` | Cần cấp/xác minh riêng trước plan; xác minh coverage đúng hostname |
+| ACM frontend | Certificate Manager / **us-east-1** | Certificate cho `staging.examtopics.finbert.ngo` | Terraform tạo (`aws_acm_certificate.frontend`), DNS validation qua record Cloudflare do Terraform quản lý, `ISSUED`, In use bởi CloudFront |
 | CodeBuild | CodeBuild → Build projects / Sydney | Project develop theo [codebuild-develop.md](codebuild-develop.md) | Privileged mode tắt; env `API_FUNCTION_NAME`, `WORKER_FUNCTION_NAME`, `API_READINESS_URL`; không còn `ECR_REPOSITORY_URL`, `API_INSTANCE_ID`; deploy role chỉ có quyền Lambda trên hai function/alias `live` và S3 |
 | Budget | Billing and Cost Management → Budgets / Account | `examtopics-staging-monthly`, nếu bật | USD 20/month; exclude credits/refunds; 4 actual alerts + 1 forecast alert |
 | Account plan và credits | Billing and Cost Management / Account | Free Tier và Cost Explorer | FREE, ACTIVE, ngày hết hạn, credits ≥USD 20; tổng chi phí trước credits và thời điểm báo cáo |
@@ -157,10 +157,10 @@ CloudFront giữ `PriceClass_100`; origin ở Sydney không có nghĩa frontend 
 
 | Nhóm | Terraform root này quản lý | Cần operator chuẩn bị/triển khai riêng |
 | --- | --- | --- |
-| API | HTTP API, integration, route `$default`, stage + throttle, access log group, custom domain + API mapping, Lambda permission | ACM Sydney cho API (`api_certificate_arn`) và CNAME validation; Cloudflare CNAME `staging.api` tới `api_domain_target` |
+| API | HTTP API, integration, route `$default`, stage + throttle, access log group, custom domain + API mapping, Lambda permission | Không: ACM và các record Cloudflare (validation, `staging.api` → `api_domain_target`) đều do Terraform tạo; chỉ cần `CLOUDFLARE_API_TOKEN` và `cloudflare_zone_id` |
 | Compute | Hai Lambda function từ ZIP bootstrap, alias `live`, log groups, IAM roles + inline policies, event source mapping SQS | Build ZIP bootstrap (`package_backend.py`) và SHA-256; các release sau qua CodeBuild hoặc thủ công |
 | Bulk import | Bucket bulk (versioning, encryption, BPA, ownership, lifecycle, CORS, policy), SQS queue + DLQ + redrive allow policy | Theo dõi và xử lý DLQ (redrive/xóa cần phê duyệt) |
-| Frontend | S3 và bucket policies, CloudFront distribution/OAC/function/headers | React build và upload assets/index.html; ACM us-east-1 |
+| Frontend | S3 và bucket policies, CloudFront distribution/OAC/function/headers | React build và upload assets/index.html |
 | Secrets | Metadata `/examtopics/staging/runtime` | Secret value JSON 5 key và secret version |
 | Database và Google | Không tạo Atlas hoặc Google resources | Atlas staging (Tokyo)/user/allowlist `0.0.0.0/0` cho project staging, OAuth callback |
 | Monitoring | Alarm API Errors, alarm DLQ; Budget khi bật input | Đọc Free Tier/credits/spend; notification hoặc HTTP monitoring nếu sau này có đề xuất riêng |

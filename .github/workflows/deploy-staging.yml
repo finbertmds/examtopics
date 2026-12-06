@@ -1,0 +1,234 @@
+name: Deploy AWS staging
+
+# Builds and deploys the develop branch to AWS staging (ap-southeast-2):
+# the backend to the two Lambda functions (alias "live") and the frontend to
+# the staging S3 bucket behind CloudFront. Setup and rollback:
+# docs/migration/github-actions-staging.md. Render production is not touched.
+#
+# AWS access keys live only in the "staging" GitHub Environment (develop
+# branch only). Only the deploy job uses that environment, and only its AWS
+# steps receive the keys. All npm/node code (dependency scripts, build
+# plugins) runs in the separate build job, which has no secrets; the deploy
+# job only runs Python scripts from a clean checkout on hash-checked artifacts.
+
+on:
+  push:
+    branches:
+      - develop
+    paths:
+      - 'examtopics-backend/**'
+      - 'examtopics-practice/**'
+      - 'deploy/**'
+      - '.nvmrc'
+      - '.github/workflows/deploy-staging.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+# One deploy at a time. GitHub keeps at most one pending run and cancels an
+# older pending one; nothing is lost because each run compares against the
+# last successful run, not against the push's previous commit.
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    name: Select applications
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      backend: ${{ steps.select.outputs.backend }}
+      frontend: ${{ steps.select.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Baseline: head commit of the last successful run of this workflow on
+        # develop. Manual runs, the first run and force pushes deploy both.
+        run: |
+          BASE="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/deploy-staging.yml/runs?branch=develop&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // ""')"
+          echo "Last successful deploy: ${BASE:-none}"
+          python3 deploy/github/staging.py changes "$BASE" "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
+  # Every offline quality gate must pass first. The called workflow receives no secrets.
+  ci:
+    if: github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  build:
+    name: Build release artifacts (no secrets)
+    needs: changes
+    if: needs.changes.outputs.backend == 'true' || needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      backend_sha256: ${{ steps.hash.outputs.backend }}
+      frontend_sha256: ${{ steps.hash.outputs.frontend }}
+    env:
+      DEPLOY_BACKEND: ${{ needs.changes.outputs.backend }}
+      DEPLOY_FRONTEND: ${{ needs.changes.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Deploy script tests (offline)
+        run: |
+          python3 -m unittest discover -s deploy/github -p 'test_*.py'
+          python3 -m unittest discover -s deploy/codebuild -p 'test_*.py'
+      - name: Build backend Lambda package
+        if: env.DEPLOY_BACKEND == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          python3 deploy/codebuild/package_backend.py "$RUNNER_TEMP/release/backend.zip"
+      - name: Build frontend
+        if: env.DEPLOY_FRONTEND == 'true'
+        # Public build-time values: repository variables (not environment secrets).
+        env:
+          REACT_APP_BACKEND_URL: ${{ vars.REACT_APP_BACKEND_URL }}
+          REACT_APP_FRONTEND_URL: ${{ vars.REACT_APP_FRONTEND_URL }}
+        run: |
+          python3 deploy/github/staging.py check-urls
+          (cd examtopics-practice && npm ci && npm run build)
+          mkdir -p "$RUNNER_TEMP/release"
+          tar -C examtopics-practice/build -czf "$RUNNER_TEMP/release/frontend.tar.gz" .
+      - id: hash
+        run: |
+          cd "$RUNNER_TEMP/release"
+          for part in backend:backend.zip frontend:frontend.tar.gz; do
+            if [ -f "${part#*:}" ]; then
+              echo "${part%%:*}=$(sha256sum "${part#*:}" | cut -d' ' -f1)" | tee -a "$GITHUB_OUTPUT"
+            fi
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: staging-release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: Deploy to staging
+    needs: [changes, ci, build]
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+    env:
+      DEPLOY_BACKEND: ${{ needs.changes.outputs.backend }}
+      DEPLOY_FRONTEND: ${{ needs.changes.outputs.frontend }}
+      BACKEND_SHA256: ${{ needs.build.outputs.backend_sha256 }}
+      FRONTEND_SHA256: ${{ needs.build.outputs.frontend_sha256 }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      AWS_PAGER: ''
+    steps:
+      # A clean checkout: only Python deploy scripts run here, never npm/node.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v8
+        with:
+          name: staging-release
+          path: ${{ runner.temp }}/release
+      - name: Verify artifacts
+        run: |
+          cd "$RUNNER_TEMP/release"
+          if [ "$DEPLOY_BACKEND" = true ]; then
+            echo "${BACKEND_SHA256:?missing backend hash}  backend.zip" | sha256sum -c -
+          fi
+          if [ "$DEPLOY_FRONTEND" = true ]; then
+            echo "${FRONTEND_SHA256:?missing frontend hash}  frontend.tar.gz" | sha256sum -c -
+            mkdir frontend
+            tar -xzf frontend.tar.gz -C frontend --no-same-owner --no-same-permissions
+            test -f frontend/index.html
+          fi
+      - name: Refuse stale commits
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A re-run of an old run must not roll staging back to an old commit.
+        run: |
+          HEAD_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/develop" --jq .object.sha)"
+          if [ "$HEAD_SHA" != "$GITHUB_SHA" ]; then
+            echo "::error::develop is now at $HEAD_SHA, not $GITHUB_SHA; the newer run deploys it"
+            exit 1
+          fi
+
+      # ---- Only these steps receive the access keys ----
+      - name: Check AWS account, Free plan and spend
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          AWS_EXPECTED_MONTHLY_USD: ${{ vars.AWS_EXPECTED_MONTHLY_USD }}
+        run: |
+          [ -n "$AWS_SESSION_TOKEN" ] || unset AWS_SESSION_TOKEN
+          python3 deploy/github/staging.py identity
+          # Required by the AWS cost policy: Free plan active, credits >= USD 20, spend <= USD 20.
+          python3 deploy/codebuild/deploy_support.py guard
+
+      - name: Deploy backend (publish versions, move live aliases, check readiness)
+        if: env.DEPLOY_BACKEND == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          API_FUNCTION_NAME: ${{ vars.API_FUNCTION_NAME }}
+          WORKER_FUNCTION_NAME: ${{ vars.WORKER_FUNCTION_NAME }}
+          API_READINESS_URL: ${{ vars.API_READINESS_URL }}
+          REACT_APP_BACKEND_URL: ${{ vars.REACT_APP_BACKEND_URL }}
+        # On any failure the aliases roll back and the frontend is not published.
+        run: |
+          [ -n "$AWS_SESSION_TOKEN" ] || unset AWS_SESSION_TOKEN
+          python3 deploy/codebuild/deploy_support.py lambda "$RUNNER_TEMP/release/backend.zip" | tee "$RUNNER_TEMP/backend.txt"
+          {
+            echo "### Backend ($GITHUB_SHA)"
+            echo '```'
+            cat "$RUNNER_TEMP/backend.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Deploy frontend
+        if: env.DEPLOY_FRONTEND == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.AWS_SESSION_TOKEN }}
+          FRONTEND_BUCKET: ${{ vars.FRONTEND_BUCKET }}
+        run: |
+          [ -n "$AWS_SESSION_TOKEN" ] || unset AWS_SESSION_TOKEN
+          python3 deploy/github/staging.py frontend "$RUNNER_TEMP/release/frontend" | tee "$RUNNER_TEMP/frontend.txt"
+          {
+            echo "### Frontend ($GITHUB_SHA)"
+            echo '```'
+            cat "$RUNNER_TEMP/frontend.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

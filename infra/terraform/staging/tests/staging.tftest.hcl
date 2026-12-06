@@ -1,12 +1,17 @@
 mock_provider "aws" {}
 
+mock_provider "aws" {
+  alias = "us_east_1"
+}
+
+mock_provider "cloudflare" {}
+
 variables {
-  staging_account_id       = "123456789012"
-  staging_domain           = "staging.example.com"
-  frontend_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
-  api_certificate_arn      = "arn:aws:acm:ap-southeast-2:123456789012:certificate/66666666-7777-8888-9999-000000000000"
-  lambda_package_path      = "build/fixture.zip"
-  lambda_package_sha256    = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+  staging_account_id    = "123456789012"
+  staging_domain        = "staging.example.com"
+  cloudflare_zone_id    = "0123456789abcdef0123456789abcdef"
+  lambda_package_path   = "build/fixture.zip"
+  lambda_package_sha256 = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
 }
 
 run "staging_defaults" {
@@ -85,16 +90,6 @@ run "budget_with_alerts" {
   }
 }
 
-run "reject_cross_account_certificate" {
-  command = plan
-
-  variables {
-    frontend_certificate_arn = "arn:aws:acm:us-east-1:999999999999:certificate/11111111-2222-3333-4444-555555555555"
-  }
-
-  expect_failures = [var.frontend_certificate_arn]
-}
-
 run "finbert_staging_hosts" {
   command = plan
 
@@ -117,16 +112,6 @@ run "finbert_staging_hosts" {
   }
 }
 
-run "reject_sydney_frontend_certificate" {
-  command = plan
-
-  variables {
-    frontend_certificate_arn = "arn:aws:acm:ap-southeast-2:123456789012:certificate/11111111-2222-3333-4444-555555555555"
-  }
-
-  expect_failures = [var.frontend_certificate_arn]
-}
-
 run "reject_production_hostname" {
   command = plan
 
@@ -135,4 +120,138 @@ run "reject_production_hostname" {
   }
 
   expect_failures = [var.staging_domain]
+}
+
+run "certificates_and_dns_for_staging_hosts_only" {
+  command = plan
+
+  variables {
+    staging_domain = "staging.examtopics.finbert.ngo"
+  }
+
+  assert {
+    condition = (
+      aws_acm_certificate.frontend.domain_name == "staging.examtopics.finbert.ngo" &&
+      aws_acm_certificate.api.domain_name == "staging.api.examtopics.finbert.ngo" &&
+      aws_acm_certificate.frontend.validation_method == "DNS" &&
+      aws_acm_certificate.api.validation_method == "DNS"
+    )
+    error_message = "Terraform must issue DNS-validated certificates for exactly the two staging hosts."
+  }
+
+  assert {
+    condition = (
+      cloudflare_dns_record.frontend.name == "staging.examtopics.finbert.ngo" &&
+      cloudflare_dns_record.api.name == "staging.api.examtopics.finbert.ngo" &&
+      alltrue([
+        for record in concat([cloudflare_dns_record.frontend, cloudflare_dns_record.api],
+        values(cloudflare_dns_record.certificate_validation)) :
+        record.type == "CNAME" && !record.proxied && record.zone_id == "0123456789abcdef0123456789abcdef"
+      ]) &&
+      toset(keys(cloudflare_dns_record.certificate_validation)) == toset(["frontend", "api"])
+    )
+    error_message = "Cloudflare must hold DNS-only CNAMEs for the staging hosts and their two validation records, never the production host."
+  }
+
+  assert {
+    condition = alltrue([
+      for record in concat([cloudflare_dns_record.frontend, cloudflare_dns_record.api],
+      values(cloudflare_dns_record.certificate_validation)) : length(record.comment) <= 100
+    ])
+    error_message = "Cloudflare Free zones accept record comments of at most 100 characters."
+  }
+
+  assert {
+    condition = alltrue([
+      for cert in [aws_acm_certificate.frontend, aws_acm_certificate.api] : cert.options[0].export == "DISABLED"
+    ])
+    error_message = "Staging certificates must stay non-exportable (exportable public certificates are billed)."
+  }
+}
+
+run "services_use_the_validated_certificates" {
+  command = plan
+
+  variables {
+    staging_domain = "staging.examtopics.finbert.ngo"
+  }
+
+  override_resource {
+    target          = aws_acm_certificate.frontend
+    override_during = plan
+    values = {
+      arn = "arn:aws:acm:us-east-1:123456789012:certificate/mock-frontend"
+      domain_validation_options = [{
+        domain_name           = "staging.examtopics.finbert.ngo"
+        resource_record_name  = "_f1.staging.examtopics.finbert.ngo."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_f2.acm-validations.aws."
+      }]
+    }
+  }
+
+  override_resource {
+    target          = aws_acm_certificate.api
+    override_during = plan
+    values = {
+      arn = "arn:aws:acm:ap-southeast-2:123456789012:certificate/mock-api"
+      domain_validation_options = [{
+        domain_name           = "staging.api.examtopics.finbert.ngo"
+        resource_record_name  = "_a1.staging.api.examtopics.finbert.ngo."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_a2.acm-validations.aws."
+      }]
+    }
+  }
+
+  assert {
+    condition = (
+      aws_acm_certificate_validation.frontend.certificate_arn == "arn:aws:acm:us-east-1:123456789012:certificate/mock-frontend" &&
+      aws_cloudfront_distribution.frontend.viewer_certificate[0].acm_certificate_arn == aws_acm_certificate_validation.frontend.certificate_arn &&
+      aws_acm_certificate_validation.api.certificate_arn == "arn:aws:acm:ap-southeast-2:123456789012:certificate/mock-api" &&
+      aws_apigatewayv2_domain_name.api.domain_name_configuration[0].certificate_arn == aws_acm_certificate_validation.api.certificate_arn
+    )
+    error_message = "CloudFront and the API custom domain must use their own validated staging certificates."
+  }
+
+  assert {
+    condition = (
+      cloudflare_dns_record.certificate_validation["frontend"].name == "_f1.staging.examtopics.finbert.ngo" &&
+      cloudflare_dns_record.certificate_validation["frontend"].content == "_f2.acm-validations.aws" &&
+      cloudflare_dns_record.certificate_validation["api"].name == "_a1.staging.api.examtopics.finbert.ngo" &&
+      cloudflare_dns_record.certificate_validation["api"].content == "_a2.acm-validations.aws" &&
+      aws_acm_certificate_validation.frontend.validation_record_fqdns == toset(["_f1.staging.examtopics.finbert.ngo"]) &&
+      aws_acm_certificate_validation.api.validation_record_fqdns == toset(["_a1.staging.api.examtopics.finbert.ngo"])
+    )
+    error_message = "Each certificate must be validated by its own ACM record, written without the trailing dot."
+  }
+}
+
+run "reject_validation_record_outside_staging" {
+  command = plan
+
+  override_resource {
+    target          = aws_acm_certificate.api
+    override_during = plan
+    values = {
+      domain_validation_options = [{
+        domain_name           = "staging.api.example.com"
+        resource_record_name  = "_a1.api.example.com."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_a2.acm-validations.aws."
+      }]
+    }
+  }
+
+  expect_failures = [cloudflare_dns_record.certificate_validation]
+}
+
+run "reject_invalid_cloudflare_zone_id" {
+  command = plan
+
+  variables {
+    cloudflare_zone_id = "finbert.ngo"
+  }
+
+  expect_failures = [var.cloudflare_zone_id]
 }

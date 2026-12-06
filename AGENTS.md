@@ -11,6 +11,7 @@
 ## Shared Local and Production Safety
 
 - **Matching pushes or merges to `master` deploy Render production**, after the reusable CI workflow succeeds (`.github/workflows/deploy.yml`, `deploy-backend.yml`). Pushes, merges, workflow dispatches and publication need explicit, operation-specific human approval. Passing CI or a reviewer verdict does not authorize deployment.
+- **Pushes to `develop` deploy AWS staging** through `.github/workflows/deploy-staging.yml` (Lambda + S3 frontend, access keys in the GitHub Environment `staging`). The same approval rule applies to pushes, merges and dispatches on `develop`. `deploy/codebuild/` is reference only.
 - Never commit or push unless the user asks for it in this session.
 - Never run `npm run migrate:*`, `examtopics-backend/scripts/*.js`, or `npm run test:oauth` unless the user approves the exact command and confirms a disposable local target. Production or Atlas operations require separate approval under the deployment policy.
 - Never read or print `.env`, `.env.*`, `*.pem`, `client_secret_*`, `*.tfstate*` or `*.tfvars*`. Use `examtopics-backend/env.example` for variable names.

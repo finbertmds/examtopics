@@ -1,5 +1,7 @@
 # Deploy develop bằng CodeBuild và GitHub webhook
 
+> **Chỉ để tham khảo (2026-12-06):** project CodeBuild không được chạy. Đường deploy staging thật là [GitHub Actions với access key](github-actions-staging.md). `package_backend.py` và `deploy_support.py` trong `deploy/codebuild/` vẫn được workflow đó dùng lại; `release.py`, `buildspec.yml` và IAM templates của CodeBuild giữ nguyên để đối chiếu.
+
 Luồng này thay phương án GitHub Actions OIDC. AWS CodeBuild nhận GitHub webhook hoặc lệnh Start build do người vận hành khởi chạy, lấy source develop qua GitHub App/CodeConnections, build/test rồi publish staging. Không cần Identity providers, AWS access keys trong GitHub, CodePipeline, CodeDeploy hoặc runner trên EC2. GitHub Actions CI/Render hiện tại vẫn độc lập.
 
 ```mermaid

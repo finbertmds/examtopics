@@ -1,10 +1,10 @@
 output "api_url" {
-  description = "Staging API HTTPS origin (REACT_APP_BACKEND_URL) after the Cloudflare CNAME points at api_domain_target."
+  description = "Staging API HTTPS origin (REACT_APP_BACKEND_URL), served through the Terraform-managed Cloudflare CNAME to api_domain_target."
   value       = "https://${local.api_host}"
 }
 
 output "api_domain_target" {
-  description = "Regional API Gateway target for the DNS-only Cloudflare CNAME of the staging API host."
+  description = "Regional API Gateway target of the Terraform-managed, DNS-only Cloudflare CNAME for the staging API host."
   value       = aws_apigatewayv2_domain_name.api.domain_name_configuration[0].target_domain_name
 }
 

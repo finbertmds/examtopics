@@ -16,5 +16,6 @@ What these rules mean when working in these paths:
 - `terraform plan` against a real account, all `aws` CLI calls, and every apply/destroy/import need authorization first, using the approval report template in the deployment policy.
 - Never add resources that bring recurring cost (NAT Gateway, load balancer, extra public IPv4, interface endpoints, hosted zones, larger instances) without an updated `docs/migration/aws-staging-costs.md` estimate and approval. The budget is $20/month.
 - Never commit state, plans or `*.tfvars`. `infra/terraform/staging/.gitignore` covers them, so keep it that way.
+- `deploy-staging.yml` deploys AWS **staging** on `develop` pushes with access keys from the GitHub Environment `staging`. Keep the keys environment-scoped and step-scoped, keep the build before any key step, and keep the account/Free-plan guard.
 - Workflow files: `deploy.yml` and `deploy-backend.yml` deploy Render **production** on `master` pushes. Editing them changes production deploy behaviour and needs explicit approval. Do not add secrets to jobs that don't need them, and keep `permissions: {}` at workflow level.
 - Do not touch Render production, MongoDB Atlas or production DNS. Staging stays separate.

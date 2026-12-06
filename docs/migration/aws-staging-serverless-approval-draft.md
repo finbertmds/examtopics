@@ -1,5 +1,7 @@
 # Approval-report draft: staging API from EC2 to serverless
 
+> **Superseded (2026-12-06):** the EC2 staging was destroyed and the next deployment starts from an empty state, with ACM certificates and Cloudflare records managed by Terraform. Prepare a new report from the [runbook deployment steps](aws-staging-runbook.md#deployment-steps); the destroy list below no longer applies.
+
 Draft prepared offline on December 6, 2026 for the change that moves the Sydney staging API (`infra/terraform/staging`) from EC2 to API Gateway HTTP API and Lambda. Nothing here is approved or verified against the account. Every field marked "requires authorized read" must be filled in from authorized reads, and the reviewed **saved plan wins** over this list. Follow the [deployment approval policy](../policies/aws-deployment-approval.md) and the [runbook](aws-staging-runbook.md) steps.
 
 ## Gates before planning
