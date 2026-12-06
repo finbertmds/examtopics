@@ -159,6 +159,17 @@ class FrontendTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_alias_permissions_match_only_the_two_unqualified_function_arns(self):
+        policy = json.loads((ROOT / 'deploy/github/iam/deploy-user-policy.json').read_text())
+        expected = {
+            f'arn:aws:lambda:ap-southeast-2:<ACCOUNT_ID>:function:<{part}_FUNCTION_NAME>'
+            for part in ('API', 'WORKER')}
+        for action in ('lambda:GetAlias', 'lambda:UpdateAlias'):
+            resources = {resource for statement in policy['Statement']
+                         if statement['Effect'] == 'Allow' and action in statement['Action']
+                         for resource in statement['Resource']}
+            self.assertEqual(resources, expected, action)
+
     def test_build_and_readiness_use_staging_repository_urls(self):
         text = (ROOT / '.github/workflows/deploy-staging.yml').read_text()
         build, deploy = text.split('\n  build:\n', 1)[1].split('\n  deploy:\n', 1)

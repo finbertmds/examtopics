@@ -32,7 +32,8 @@ flowchart TD
 
 1. Tạo IAM user riêng, ví dụ `examtopics-staging-github-deploy`. User này không có Console password và không gắn policy nào khác.
 2. Gắn inline policy [`deploy/github/iam/deploy-user-policy.json`](../../deploy/github/iam/deploy-user-policy.json) sau khi thay `<ACCOUNT_ID>`, `<API_FUNCTION_NAME>`, `<WORKER_FUNCTION_NAME>` và `<FRONTEND_BUCKET>` bằng giá trị từ Terraform outputs.
-   - Policy chỉ cho phép publish và chuyển alias `live` của hai function, ghi vào bucket frontend, và đọc Free plan / Cost Explorer.
+   - Policy cho phép publish và đọc/cập nhật alias của hai function, ghi vào bucket frontend, và đọc Free plan / Cost Explorer. Script chỉ chuyển alias `live`; quyền IAM `GetAlias`/`UpdateAlias` áp dụng trên ARN function không có hậu tố `:live`, nên không giới hạn tên alias bằng ARN này. Xem [AWS Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_lambda.html).
+   - Nếu gặp `AccessDeniedException` ở `lambda get-alias`, kiểm tra policy của đúng IAM user chứa access key trong Environment `staging`: hai action `lambda:GetAlias` và `lambda:UpdateAlias` phải có resource `arn:aws:lambda:ap-southeast-2:<ACCOUNT_ID>:function:<API_FUNCTION_NAME>` và ARN worker tương ứng, không thêm `:live`. Sửa file trong repo không tự cập nhật policy đã gắn trên AWS; cập nhật IAM cần phê duyệt riêng. Nếu policy đã đúng, kiểm tra account/region/function name, permissions boundary và explicit Deny.
    - Không có quyền IAM, Terraform, secret, DNS hay xóa object.
    - Có thêm một `Deny` rõ ràng cho `iam:*`, `organizations:*`, `account:*`, `sts:AssumeRole` và nâng Free plan (`freetier:UpgradeAccountPlan`). Nếu sau này có policy khác vô tình gắn vào user, các quyền này vẫn bị chặn. Tên action nâng plan cần đối chiếu với Service Authorization Reference trước khi gắn.
 3. Tạo một access key cho user. Không lưu key trong repo, file `.env` hay chat.
